@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.1.12
+// @version      1.1.13
 // @updateURL    https://gitee.com/lijiaxin2858/userscripts/raw/master/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://gitee.com/lijiaxin2858/userscripts/raw/master/JAV-Kiteyuan-Batch.user.js
 // @description  从 JavTrailers 和 SupJav 搜索番号、批量查询纸鸢并复制磁力或打开手机云下载。
