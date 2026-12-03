@@ -2,8 +2,8 @@
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
 // @version      1.2.7.93
-// @updateURL    https://gitee.com/lijiaxin2858/userscripts/raw/master/98T-Helper-Via-Mobile.user.js
-// @downloadURL  https://gitee.com/lijiaxin2858/userscripts/raw/master/98T-Helper-Via-Mobile.user.js
+// @updateURL    https://cdn.jsdelivr.net/gh/York2858/userscripts@master/98T-Helper-Via-Mobile.user.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/York2858/userscripts@master/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
 // @author       98堂
 // @match        https://*.sehuatang.net/*
