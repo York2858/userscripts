@@ -1,0 +1,5 @@
+# 只把脚本和说明纳入版本库，其余工作文件忽略
+*
+!.gitignore
+!README.md
+!*.user.js

@@ -1,0 +1,1076 @@
+// ==UserScript==
+// @name         番号搜索与纸鸢批量磁力
+// @namespace    local.jav-kiteyuan-batch
+// @version      1.1.11
+// @updateURL    https://gitee.com/lijiaxin2858/userscripts/raw/master/JAV-Kiteyuan-Batch.user.js
+// @downloadURL  https://gitee.com/lijiaxin2858/userscripts/raw/master/JAV-Kiteyuan-Batch.user.js
+// @description  从 JavTrailers 和 SupJav 搜索番号、批量查询纸鸢并复制磁力或打开手机云下载。
+// @match        https://javtrailers.com/*
+// @match        https://www.javtrailers.com/*
+// @match        https://supjav.com/*
+// @match        https://www.supjav.com/*
+// @match        https://magnet.kiteyuan.info/*
+// @match        https://sehuatang.org/search.php*
+// @match        https://*.sehuatang.org/search.php*
+// @run-at       document-end
+// @grant        none
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    if (window.top !== window.self) return;
+
+    const KITE = 'https://magnet.kiteyuan.info';
+    const FORUM = 'https://sehuatang.org';
+    const BATCH_HASH = '#jmk-batch=';
+    const FORUM_HASH = '#jmk-code=';
+    const SELECTION_KEY = 'jmk-selected-codes';
+    const TOOLBAR_KEY = 'jmk-toolbar-open';
+    const EYE_POSITION_KEY = 'jmk-eye-position';
+    const CODE_SEPARATOR = '[.\\s_-]';
+    const CODE_PATTERN = new RegExp(
+        `(^|[^A-Z0-9])((?:FC2${CODE_SEPARATOR}*PPV|[A-Z][A-Z0-9]{1,11}|[0-9][A-Z][A-Z0-9]{1,10})${CODE_SEPARATOR}+\\d{2,9}(?:[-_]\\d{2,6})?)(?![A-Z0-9])`,
+        'g',
+    );
+    const SOURCE_HOST = location.hostname.replace(/^www\./, '');
+
+    function element(tag, text = '', className = '') {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+    }
+
+    function button(label, action) {
+        const node = element('button', label);
+        node.type = 'button';
+        node.addEventListener('click', action);
+        return node;
+    }
+
+    function link(label, href, newTab = true) {
+        const node = element('a', label);
+        node.href = href;
+        if (newTab) {
+            node.target = '_blank';
+            node.rel = 'noopener noreferrer';
+        }
+        return node;
+    }
+
+    function statusLine() {
+        const node = element('p', '', 'jmk-status');
+        node.setAttribute('role', 'status');
+        return node;
+    }
+
+    function addStyle() {
+        const style = element('style');
+        style.textContent = `
+            .jmk-ui {color-scheme:dark;color:#eff4fb;background:#172130;font:14px/1.4 system-ui,sans-serif;
+                text-align:left;box-sizing:border-box;letter-spacing:normal;text-transform:none}
+            .jmk-ui a,.jmk-ui button {display:inline-flex;align-items:center;justify-content:center;
+                min-height:34px;padding:4px 9px;border:1px solid #516682;border-radius:7px;background:#243850;
+                color:#eff4fb;font:inherit;text-decoration:none;cursor:pointer;box-sizing:border-box;white-space:nowrap}
+            .jmk-ui a:focus-visible,.jmk-ui button:focus-visible,.jmk-ui input:focus-visible {outline:2px solid #9fceff;outline-offset:2px}
+            .jmk-ui button:disabled {opacity:.55;cursor:default}
+            .jmk-ui a[aria-disabled=true] {opacity:.55;cursor:default}
+            .jmk-ui input[type=checkbox] {flex:none;width:18px;height:18px;margin:0;accent-color:#8cc7ff;cursor:pointer}
+            .jmk-ui[hidden],.jmk-ui [hidden] {display:none!important}
+            .jmk-actions {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+            .jmk-date-check {display:inline-flex;align-items:center;vertical-align:middle;margin-inline-start:6px;
+                flex:none;color-scheme:dark;cursor:pointer}
+            .jmk-date-check[hidden] {display:none!important}
+            .jmk-date-check input {width:16px;height:16px;margin:0;accent-color:#8cc7ff;cursor:pointer}
+            .jmk-batch-open .jmk-date-line {display:inline-flex!important;align-items:center!important;
+                justify-content:flex-start!important;flex-flow:row nowrap!important;white-space:nowrap!important}
+            .jmk-batch-open .jmk-date-line.jmk-date-line-block {display:flex!important}
+            .jmk-supjav-date {display:inline-block;white-space:nowrap}
+            .jmk-check-corner {position:absolute;inset:6px 6px auto auto;margin:0;z-index:2}
+            .jmk-code-trigger {cursor:pointer}
+            .jmk-code-menu {position:fixed;display:flex;gap:6px;padding:5px;z-index:2147483601;
+                border:1px solid #516682;border-radius:8px;box-shadow:0 4px 18px #0007}
+            .jmk-eye.jmk-ui {position:fixed;right:max(12px,env(safe-area-inset-right));top:80px;z-index:2147483602;
+                display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;
+                background:#ff6b6b;color:white;cursor:grab;touch-action:none;user-select:none;box-shadow:0 4px 20px #ff6b6b4d}
+            .jmk-eye.jmk-ui:active {cursor:grabbing}
+            .jmk-eye.jmk-ui[aria-expanded=true] {background:#f7971e;box-shadow:0 4px 20px #f7971e4d}
+            .jmk-eye svg {width:20px;height:20px;display:block}
+            .jmk-float {position:fixed;z-index:2147483600;left:max(8px,env(safe-area-inset-left));
+                right:max(8px,env(safe-area-inset-right));bottom:calc(8px + env(safe-area-inset-bottom));margin:auto;
+                max-width:680px;border:1px solid #516682;border-radius:11px;padding:8px;box-shadow:0 4px 18px #0007}
+            .jmk-source-toolbar {position:fixed;z-index:2147483600;top:130px;right:max(12px,env(safe-area-inset-right));
+                display:flex;flex-direction:column;align-items:center;gap:6px;padding:4px 0;
+                max-height:calc(100vh - 134px);overflow-y:auto;overscroll-behavior-y:contain;background:transparent}
+            .jmk-source-toolbar > * {flex:none}
+            .jmk-source-toolbar > :is(button,a) {width:108px;min-width:108px;max-width:108px;min-height:0;
+                padding:8px 10px;margin:0;border:0;border-radius:10px;font-size:13px;font-weight:500;
+                line-height:1.3;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+                color:#3d2a1a;background:linear-gradient(135deg,#f7971e,#ffd200);
+                box-shadow:0 4px 15px rgba(0,0,0,.1);transition:all .3s ease}
+            .jmk-source-toolbar > :is(button,a):hover {transform:translateY(-2px);box-shadow:0 8px 30px rgba(247,151,30,.4)}
+            .jmk-source-toolbar > :is(button,a):active {transform:scale(.96)}
+            .jmk-source-toolbar > :is(button:disabled,a[aria-disabled=true]) {opacity:1;color:#65615b;
+                background:#dedbd6;box-shadow:none;transform:none;transition:none;cursor:default}
+            .jmk-source-toolbar > [aria-live] {color:#3d2a1a;background:#fff8eb;padding:2px 8px;border-radius:10px;
+                font-size:13px;font-weight:500;line-height:1.3;text-align:center}
+            @media (max-width:640px) {
+                .jmk-source-toolbar {right:max(6px,env(safe-area-inset-right));gap:4px}
+                .jmk-source-toolbar > :is(button,a) {min-width:36px;padding:4px 8px;font-size:11px}
+                .jmk-source-toolbar > [aria-live] {font-size:11px}
+            }
+            .jmk-status {margin:5px 0;overflow-wrap:anywhere}
+            .jmk-results {top:max(8px,env(safe-area-inset-top));bottom:calc(12px + env(safe-area-inset-bottom));
+                display:flex;flex-direction:column;overflow:auto;padding:12px;overscroll-behavior:contain}
+            .jmk-results h2,.jmk-results h3 {margin:3px 0;color:inherit;font:600 16px/1.4 system-ui,sans-serif}
+            .jmk-group {padding:8px 0;border-top:1px solid #3a4b60}
+            .jmk-result {display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;overflow-wrap:anywhere}
+            .jmk-match {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:5px;
+                padding:5px 0;border-bottom:1px solid #2d3d51}
+            .jmk-match-select {display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;gap:8px;min-width:0;cursor:pointer}
+            .jmk-match-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+            .jmk-match-open .jmk-match-title {-webkit-line-clamp:unset}
+            .jmk-match-summary {display:block;margin-top:2px;color:#b7c6d9;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .jmk-results .jmk-match-toggle {min-height:36px;min-width:38px;padding:3px 5px;border:0;background:transparent;color:#a9d4ff;font-size:12px}
+            .jmk-match-details {grid-column:1/-1;min-width:0;margin:4px 0 3px 26px;padding:5px 0;color:#d8e3f0;font-size:12px}
+            .jmk-match-details dl {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 8px;margin:0 0 6px}
+            .jmk-match-details dt {color:#aabbd1}
+            .jmk-match-details dd {min-width:0;margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+            .jmk-results .jmk-match-details a {min-height:28px;padding:2px 6px;color:#a9d4ff}
+            .jmk-engines {margin:6px 0;border:1px solid #516682;border-radius:7px;padding:7px}
+            .jmk-engines summary {cursor:pointer;overflow-wrap:anywhere}
+            .jmk-engine-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:0 7px;
+                max-height:154px;overflow:auto;overscroll-behavior:contain}
+            .jmk-results textarea {width:100%;min-height:100px;color:#eff4fb;background:#0e1927;box-sizing:border-box}
+        `;
+        (document.head || document.documentElement).append(style);
+    }
+
+    function normalize(value) {
+        return String(value || '').normalize('NFKC').replace(/[‐‑‒–—―−]/g, '-').replace(/\u200b/g, '').toUpperCase();
+    }
+
+    function codesIn(value) {
+        return [...normalize(value).matchAll(CODE_PATTERN)].map((match) =>
+            match[2].replace(/[.\s_-]+/g, '-'));
+    }
+
+    function singleCode(value) {
+        const input = normalize(value).trim();
+        const [code] = codesIn(input);
+        return code && input.replace(/[.\s_-]+/g, '-') === code ? code : '';
+    }
+
+    function codeKey(code) {
+        return code.replace(/(^|-)0+(?=\d)/g, '$1');
+    }
+
+    function titleMatches(title, code) {
+        const parts = code.split('-').map((part) => /^\d+$/.test(part) ? `0*${Number(part)}` : part);
+        const pattern = new RegExp(`(^|[^A-Z0-9])${parts.join(`${CODE_SEPARATOR}*`)}(?![A-Z0-9])`);
+        return pattern.test(normalize(title));
+    }
+
+    function readList(value) {
+        try {
+            const items = JSON.parse(value || '[]');
+            return Array.isArray(items) ? [...new Set(items.map(singleCode).filter(Boolean))] : [];
+        } catch {
+            return [];
+        }
+    }
+
+    function getStore(key) {
+        try { return sessionStorage.getItem(key); } catch { return null; }
+    }
+
+    function setStore(key, value) {
+        try { sessionStorage.setItem(key, JSON.stringify(value)); } catch { /* 当前页面仍可选择。 */ }
+    }
+
+    function kiteSearch(code) {
+        const url = new URL('/search', KITE);
+        url.searchParams.set('q', code);
+        return url;
+    }
+
+    function forumSearch(code) {
+        return `${FORUM}/search.php?mod=forum${FORUM_HASH}${encodeURIComponent(code)}`;
+    }
+
+    function hashValue(prefix) {
+        if (!location.hash.startsWith(prefix)) return '';
+        try { return decodeURIComponent(location.hash.slice(prefix.length)); } catch { return ''; }
+    }
+
+    function urlPath(anchor) {
+        try {
+            const url = new URL(anchor.href);
+            return url.hostname.replace(/^www\./, '') === SOURCE_HOST ? decodeURIComponent(url.pathname) : '';
+        } catch { return ''; }
+    }
+
+    function isDetailPath(path) {
+        return SOURCE_HOST === 'javtrailers.com' ? /^\/video\/[^/]+\/?$/i.test(path)
+            : /^\/(?:[a-z]{2}\/)?\d{3,}(?:[-_].+)?\.html\/?$/i.test(path);
+    }
+
+    function codeFor(anchor, title) {
+        if (SOURCE_HOST === 'javtrailers.com') {
+            for (const part of anchor.querySelectorAll('span,p,div,strong,small,b,em')) {
+                const exact = singleCode(part.textContent);
+                if (exact) return exact;
+            }
+        }
+        const values = [title?.textContent, anchor.getAttribute('title'), anchor.textContent,
+            anchor.querySelector('img')?.getAttribute('alt')];
+        const word = values.map((value) => codesIn(value)[0]).find(Boolean);
+        if (word) return word;
+        const path = urlPath(anchor);
+        if (SOURCE_HOST === 'supjav.com') return codesIn(path.replace(/^\/(?:[a-z]{2}\/)?\d+[-_]/i, ''))[0] || '';
+        const compact = path.match(/\/video\/([a-z]{2,12})(\d{3,8})\/?$/i);
+        if (!compact) return '';
+        const [, prefix, digits] = compact;
+        return `${prefix.toUpperCase()}-${digits.replace(/^00(?=\d{3}$)/, '')}`;
+    }
+
+    function javCardTime(anchor, card) {
+        const date = /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})$/i;
+        const duration = /^\d{1,3}:\d{2}(?::\d{2})?$/;
+        const parts = [...new Set([anchor, card].filter(Boolean).flatMap((root) =>
+            [...root.querySelectorAll('time,[datetime],span,p,small,div')]))].filter((part) => part.getClientRects().length);
+        return parts.find((part) => part.matches('time[datetime],time') ||
+            (!part.childElementCount && date.test(part.textContent.trim())))
+            || parts.find((part) => !part.childElementCount && duration.test(part.textContent.trim()));
+    }
+
+    function supjavCardTime(card) {
+        const date = /(?:\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})/i;
+        for (const part of card?.querySelectorAll('time,.post-date,.entry-date,.meta,.post-meta') || []) {
+            if (!date.test(part.textContent) || !part.getClientRects().length) continue;
+            const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+            for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+                const match = date.exec(text.data);
+                if (!match || !text.parentElement.getClientRects().length) continue;
+                const range = document.createRange();
+                range.setStart(text, match.index);
+                range.setEnd(text, match.index + match[0].length);
+                const line = element('span', '', 'jmk-supjav-date');
+                range.surroundContents(line);
+                return line;
+            }
+        }
+    }
+
+    function bindEyeDrag(eye, toolbar) {
+        const margin = 6;
+        const gap = 6;
+        let position;
+        try {
+            const saved = JSON.parse(localStorage.getItem(EYE_POSITION_KEY) || 'null');
+            if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) position = saved;
+        } catch { /* 首次使用默认位置。 */ }
+        let drag;
+        let frame = 0;
+        let suppressClick = false;
+        const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
+
+        function place(left, top, metrics) {
+            const { width, height, eyeWidth, eyeHeight, toolbarWidth, toolbarHeight } = metrics;
+            const x = clamp(left, margin, width - eyeWidth - margin);
+            const y = clamp(top, margin, height - eyeHeight - margin);
+            eye.style.right = 'auto';
+            eye.style.left = `${x}px`;
+            eye.style.top = `${y}px`;
+            if (toolbarWidth) {
+                const below = y + eyeHeight + gap;
+                const spaceBelow = height - margin - below;
+                const spaceAbove = y - gap - margin;
+                const opensBelow = toolbarHeight <= spaceBelow || spaceBelow >= spaceAbove;
+                const maxHeight = Math.max(0, opensBelow ? spaceBelow : spaceAbove);
+                const panelTop = opensBelow ? below : y - gap - Math.min(toolbarHeight, maxHeight);
+                toolbar.style.right = 'auto';
+                toolbar.style.left = `${clamp(x + eyeWidth - toolbarWidth, margin, width - toolbarWidth - margin)}px`;
+                toolbar.style.top = `${panelTop}px`;
+                toolbar.style.maxHeight = `${maxHeight}px`;
+            }
+            return { x, y };
+        }
+
+        function measure() {
+            return {
+                width: innerWidth, height: innerHeight,
+                eyeWidth: eye.offsetWidth, eyeHeight: eye.offsetHeight,
+                toolbarWidth: toolbar.offsetWidth, toolbarHeight: toolbar.scrollHeight,
+            };
+        }
+
+        function sync() {
+            if (!position || eye.hidden || drag) return;
+            const metrics = measure();
+            place(position.x * (metrics.width - metrics.eyeWidth), position.y * (metrics.height - metrics.eyeHeight), metrics);
+        }
+
+        eye.addEventListener('pointerdown', (event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            suppressClick = false;
+            const rect = eye.getBoundingClientRect();
+            drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
+                left: rect.left, top: rect.top, metrics: measure(), moved: false };
+            eye.setPointerCapture(event.pointerId);
+        });
+        eye.addEventListener('pointermove', (event) => {
+            if (drag?.id !== event.pointerId) return;
+            const dx = event.clientX - drag.startX;
+            const dy = event.clientY - drag.startY;
+            if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+            drag.moved = true;
+            drag.x = drag.left + dx;
+            drag.y = drag.top + dy;
+            if (!frame) frame = requestAnimationFrame(() => {
+                frame = 0;
+                if (drag?.moved) place(drag.x, drag.y, drag.metrics);
+            });
+        });
+        function end(event) {
+            if (drag?.id !== event.pointerId) return;
+            if (frame) cancelAnimationFrame(frame);
+            frame = 0;
+            if (drag.moved) {
+                const left = event.type === 'pointerup' ? drag.left + event.clientX - drag.startX : drag.x;
+                const top = event.type === 'pointerup' ? drag.top + event.clientY - drag.startY : drag.y;
+                const metrics = measure();
+                const { x, y } = place(left, top, metrics);
+                position = { x: x / Math.max(1, metrics.width - metrics.eyeWidth),
+                    y: y / Math.max(1, metrics.height - metrics.eyeHeight) };
+                try { localStorage.setItem(EYE_POSITION_KEY, JSON.stringify(position)); } catch { /* 当前位置仍有效。 */ }
+                suppressClick = true;
+            }
+            drag = undefined;
+        }
+        eye.addEventListener('pointerup', end);
+        eye.addEventListener('pointercancel', end);
+        eye.addEventListener('lostpointercapture', end);
+        eye.addEventListener('click', (event) => {
+            if (!suppressClick || event.detail === 0) return;
+            suppressClick = false;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, true);
+        window.addEventListener('resize', sync, { passive: true });
+        return sync;
+    }
+
+    function sourcePage() {
+        addStyle();
+        const selected = new Set(readList(getStore(SELECTION_KEY)));
+        const bars = new Map();
+        const isJav = SOURCE_HOST === 'javtrailers.com';
+        let toolbarOpen = getStore(TOOLBAR_KEY) === 'true';
+        let currentMenu;
+        const toolbar = element('aside', '', 'jmk-ui jmk-source-toolbar');
+        toolbar.id = 'jmk-source-toolbar';
+        const eye = button('', () => {
+            toolbarOpen = !toolbarOpen;
+            setStore(TOOLBAR_KEY, toolbarOpen);
+            updateToolbarVisibility();
+        });
+        eye.className = 'jmk-ui jmk-eye';
+        eye.setAttribute('aria-controls', toolbar.id);
+        const selectPage = button('全选本页', () => {
+            for (const { code } of bars.values()) selected.add(code);
+            refreshSelection();
+        });
+        const clear = button('清空', () => {
+            selected.clear();
+            refreshSelection();
+        });
+        const forum = link('98 堂搜索', FORUM);
+        const batch = link('纸鸢搜索', KITE);
+        for (const action of [forum, batch]) action.setAttribute('role', 'link');
+        const count = element('span');
+        count.setAttribute('aria-live', 'polite');
+        toolbar.append(count, selectPage, clear, forum, batch);
+        document.body.append(eye, toolbar);
+        const syncEyePosition = bindEyeDrag(eye, toolbar);
+
+        function updateToolbarVisibility() {
+            const available = !!(bars.size || selected.size);
+            eye.hidden = !available;
+            toolbar.hidden = !available || !toolbarOpen;
+            syncEyePosition();
+            document.body.classList.toggle('jmk-batch-open', toolbarOpen);
+            for (const { toggleBatchControl } of bars.values()) toggleBatchControl(toolbarOpen);
+            eye.title = toolbarOpen ? '隐藏批量工具栏' : '显示批量工具栏';
+            eye.setAttribute('aria-label', eye.title);
+            if (eye.getAttribute('aria-expanded') === String(toolbarOpen)) return;
+            eye.setAttribute('aria-expanded', String(toolbarOpen));
+            const shape = toolbarOpen ? '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
+                : '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>';
+            eye.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</svg>`;
+        }
+
+        function refreshSelection() {
+            count.textContent = `已选 ${selected.size} 个`;
+            clear.disabled = !selected.size;
+            const codes = [...selected];
+            setSearchAction(forum, codes.length === 1 ? forumSearch(codes[0]) : '');
+            const url = new URL(KITE);
+            url.hash = `${BATCH_HASH}${encodeURIComponent(JSON.stringify(codes))}`;
+            setSearchAction(batch, codes.length ? url.href : '');
+            updateToolbarVisibility();
+            setStore(SELECTION_KEY, codes);
+            for (const { code, checkbox } of bars.values()) checkbox.checked = selected.has(code);
+        }
+
+        function setSearchAction(action, href) {
+            if (href) action.href = href;
+            else action.removeAttribute('href');
+            action.setAttribute('aria-disabled', String(!href));
+            action.tabIndex = href ? 0 : -1;
+        }
+
+        function bindJavSearch(anchor, title, code) {
+            const menu = element('span');
+            menu.setAttribute('role', 'group');
+            menu.setAttribute('aria-label', `${code} 搜索目标`);
+            menu.append(link('98堂', forumSearch(code)), link('纸鸢磁力', kiteSearch(code)));
+            menu.hidden = true;
+            const originalCode = [...anchor.querySelectorAll('span,p,div,strong,small,b,em')].reverse()
+                .find((part) => singleCode(part.textContent) === code) || title || anchor;
+            originalCode.setAttribute('aria-expanded', 'false');
+            originalCode.classList.add('jmk-code-trigger');
+            if (!originalCode.matches('a,button,[tabindex]')) originalCode.tabIndex = 0;
+            menu.className = 'jmk-ui jmk-code-menu';
+            menu.addEventListener('click', (event) => event.stopPropagation());
+            document.body.append(menu);
+
+            function toggleMenu(event) {
+                event.preventDefault();
+                event.stopPropagation();
+                const opening = menu.hidden;
+                currentMenu?.();
+                if (opening) {
+                    menu.hidden = false;
+                    originalCode.setAttribute('aria-expanded', 'true');
+                    const rect = originalCode.getBoundingClientRect();
+                    menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+                    menu.style.top = `${rect.bottom + menu.offsetHeight + 4 < window.innerHeight
+                        ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
+                    currentMenu = () => {
+                        menu.hidden = true;
+                        originalCode.setAttribute('aria-expanded', 'false');
+                        currentMenu = undefined;
+                    };
+                }
+            }
+            function onKey(event) {
+                if (event.key === 'Enter' || event.key === ' ') toggleMenu(event);
+            }
+            originalCode.addEventListener('click', toggleMenu);
+            originalCode.addEventListener('keydown', onKey);
+            return () => {
+                originalCode.removeEventListener('click', toggleMenu);
+                originalCode.removeEventListener('keydown', onKey);
+                originalCode.classList.remove('jmk-code-trigger');
+                originalCode.removeAttribute('aria-expanded');
+                menu.remove();
+            };
+        }
+
+        function mount(anchor, title, card, code, key) {
+            const bar = element('span', '', 'jmk-date-check');
+            const checkbox = element('input');
+            checkbox.type = 'checkbox';
+            checkbox.setAttribute('aria-label', `选中 ${code}`);
+            checkbox.addEventListener('change', () => {
+                if (checkbox.checked) selected.add(code);
+                else selected.delete(code);
+                refreshSelection();
+            });
+            bar.append(checkbox);
+            bar.addEventListener('click', (event) => event.stopPropagation());
+            const time = isJav ? javCardTime(anchor, card) : supjavCardTime(card);
+            const placement = time || card || anchor;
+            let restorePosition;
+            if (time) {
+                if (isJav) {
+                    const inline = getComputedStyle(time).display.startsWith('inline');
+                    time.classList.add('jmk-date-line');
+                    time.classList.toggle('jmk-date-line-block', !inline);
+                }
+                time.append(bar);
+            } else {
+                if (getComputedStyle(placement).position === 'static') {
+                    restorePosition = placement.style.position;
+                    placement.style.position = 'relative';
+                }
+                bar.classList.add('jmk-check-corner');
+                placement.append(bar);
+            }
+
+            const unbindSearch = isJav ? bindJavSearch(anchor, title, code) : undefined;
+            bars.set(key, {
+                code, checkbox, bar, anchor: placement,
+                toggleBatchControl(visible) { bar.hidden = !visible; },
+                remove() {
+                    unbindSearch?.();
+                    bar.remove();
+                    if (isJav) time?.classList.remove('jmk-date-line', 'jmk-date-line-block');
+                    else if (time) time.replaceWith(...time.childNodes);
+                    if (restorePosition !== undefined && placement.style.position === 'relative') placement.style.position = restorePosition;
+                },
+            });
+        }
+
+        function scan() {
+            for (const [key, entry] of bars) {
+                if (entry.anchor.isConnected && entry.bar.isConnected) continue;
+                entry.remove();
+                bars.delete(key);
+            }
+            const pending = new Map();
+            for (const anchor of document.querySelectorAll('a[href]')) {
+                const path = urlPath(anchor);
+                if (!isDetailPath(path) || anchor.closest('.jmk-ui')) continue;
+                const card = anchor.closest('article,.video,.video-item,.post,.card,.card-body,li');
+                const heading = anchor.closest('h2,h3,h4,.title,.video-title,.entry-title')
+                    || anchor.querySelector('h2,h3,h4,.title,.video-title,.entry-title')
+                    || card?.querySelector('h2,h3,h4,.video-title,.entry-title');
+                const code = codeFor(anchor, heading);
+                if (!code) continue;
+                const strength = heading ? 3 : anchor.textContent.trim() ? 2 : 1;
+                if ((pending.get(path)?.strength || 0) < strength) {
+                    pending.set(path, { anchor, heading, card, code, strength });
+                }
+            }
+            for (const [path, entry] of pending) {
+                if (bars.get(path)?.code === entry.code) continue;
+                bars.get(path)?.remove();
+                mount(entry.anchor, entry.heading, entry.card, entry.code, path);
+            }
+
+            // 详情页可能只有标题，没有链接回当前页面。
+            const detailPath = location.pathname;
+            const detailTitle = document.querySelector('main h1,.entry-title,h1');
+            const detailCode = isDetailPath(detailPath) && (codesIn(detailTitle?.textContent)[0] || codesIn(document.title)[0]);
+            if (detailTitle && detailCode && !bars.has(detailPath)) mount(detailTitle, detailTitle, detailTitle.parentElement, detailCode, detailPath);
+            refreshSelection();
+        }
+
+        let timer;
+        new MutationObserver((records) => {
+            if (records.every(({ target }) => target.parentElement?.closest('.jmk-ui') || target.closest?.('.jmk-ui'))) return;
+            clearTimeout(timer);
+            timer = setTimeout(scan, 160);
+        }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+        document.addEventListener('click', () => currentMenu?.());
+        if (isJav) window.addEventListener('scroll', () => currentMenu?.(), { passive: true });
+        document.addEventListener('keydown', (event) => { if (event.key === 'Escape') currentMenu?.(); });
+        scan();
+    }
+
+    function submitForumSearch() {
+        const code = singleCode(hashValue(FORUM_HASH));
+        if (!code) return;
+        const form = Array.from(document.forms).find((candidate) => {
+            const action = new URL(candidate.action, location.href);
+            return action.origin === location.origin && action.pathname === '/search.php'
+                && candidate.elements.namedItem('srchtxt');
+        });
+        if (!form) {
+            addStyle();
+            const notice = element('aside', `请登录 98堂后，用站内搜索查找 ${code}。`, 'jmk-ui jmk-float');
+            notice.setAttribute('role', 'status');
+            document.body.append(notice);
+            return;
+        }
+        form.elements.namedItem('srchtxt').value = code;
+        const submit = form.querySelector('button[name="searchsubmit"],input[type="submit"][name="searchsubmit"]');
+        if (!form.elements.namedItem('searchsubmit')) {
+            const marker = element('input');
+            marker.type = 'hidden';
+            marker.name = 'searchsubmit';
+            marker.value = 'yes';
+            form.append(marker);
+        }
+        history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+        if (form.requestSubmit) form.requestSubmit(submit || undefined);
+        else if (submit) submit.click();
+        else HTMLFormElement.prototype.submit.call(form);
+    }
+
+    function btihHex(value) {
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+        let buffer = 0;
+        let bits = 0;
+        let output = '';
+        for (const character of value.toUpperCase()) {
+            buffer = (buffer << 5) | alphabet.indexOf(character);
+            bits += 5;
+            if (bits < 8) continue;
+            bits -= 8;
+            output += ((buffer >> bits) & 255).toString(16).padStart(2, '0');
+        }
+        return output;
+    }
+
+    function magnetData(value) {
+        const uri = String(value || '').trim().replace(/^magnet:/i, 'magnet:');
+        if (!/^magnet:\?/i.test(uri) || /[\r\n\u0000]/.test(uri)) return null;
+        const params = new URLSearchParams(uri.slice(uri.indexOf('?') + 1));
+        const topics = Array.from(params).filter(([name]) => name.toLowerCase() === 'xt').map(([, topic]) => topic);
+        let v2;
+        for (const topic of topics) {
+            const btih = topic.match(/^urn:btih:([0-9a-f]{40}|[a-z2-7]{32})$/i)?.[1];
+            if (btih) return { uri, key: btih.length === 32 ? btihHex(btih) : btih.toLowerCase() };
+            v2 ||= topic.match(/^urn:btmh:(1220[0-9a-f]{64})$/i)?.[1]?.toLowerCase();
+        }
+        return v2 ? { uri, key: v2 } : null;
+    }
+
+    function batchMagnetFor115(links) {
+        // A browser can hand off the standard magnet scheme with an encoded line separator.
+        if (links.some((uri) => /[#\u0000-\u001f\u007f]|%(?:00|0a|0d)/i.test(uri))) return '';
+        const destination = links.join('%0A');
+        return destination.length <= 256000 ? destination : '';
+    }
+
+    function wait(ms, signal) {
+        return new Promise((resolve, reject) => {
+            signal.throwIfAborted();
+            const timer = setTimeout(() => {
+                signal.removeEventListener('abort', abort);
+                resolve();
+            }, ms);
+            function abort() {
+                clearTimeout(timer);
+                reject(signal.reason);
+            }
+            signal.addEventListener('abort', abort, { once: true });
+        });
+    }
+
+    async function kiteClient() {
+        const entry = document.querySelector('script[type="module"][src*="/assets/index-"]')?.src;
+        if (!entry || new URL(entry).origin !== location.origin) throw new Error('纸鸢搜索组件尚未加载，请刷新后重试。');
+        const response = await fetch(entry, { cache: 'force-cache' });
+        if (!response.ok) throw new Error('无法读取纸鸢搜索组件，请刷新后重试。');
+        const source = await response.text();
+        const apiAsset = source.match(/(?:assets\/|\.\/)(api-[\w-]+\.js)/)?.[1];
+        const enginesAsset = source.match(/(?:assets\/|\.\/)(engines-[\w-]+\.js)/)?.[1];
+        if (!apiAsset || !enginesAsset) throw new Error('纸鸢搜索组件已变更，请先使用原站搜索。');
+        const [apiModule, enginesModule] = await Promise.all([
+            import(new URL(apiAsset, entry).href), import(new URL(enginesAsset, entry).href),
+        ]);
+        const api = Object.values(apiModule).find((item) => typeof item?.magnet?.searchLocal === 'function')?.magnet;
+        const store = Object.values(enginesModule).find((item) => typeof item?.getEnabled === 'function');
+        if (!api || !store) throw new Error('纸鸢搜索接口已变更，请先使用原站搜索。');
+        const engines = [{ key: 'local_db', label: '快速搜索（纸鸢库）' }, ...store.getEnabled().filter(({ config }) =>
+            !config.isExternalEngine && !config.externalLink)];
+        return { api, engines };
+    }
+
+    function kiteResults(response) {
+        const data = response?.data;
+        const wrapped = data?.data;
+        if (data?.error) throw new Error(String(data.error).slice(0, 160));
+        return [data?.results, wrapped?.results, data?.list, wrapped?.list, data?.items, wrapped?.items,
+            data?.raw_data?.results, wrapped?.raw_data?.results, data].find(Array.isArray) || [];
+    }
+
+    function resultText(...values) {
+        for (const value of values) {
+            if (typeof value === 'string' && value.trim()) return value.trim();
+            if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+        }
+        return '';
+    }
+
+    function resultUrl(value, base) {
+        if (typeof value !== 'string' || !value.trim()) return '';
+        try {
+            const url = new URL(value, base);
+            if (/^https?:$/.test(url.protocol) && !url.username && !url.password) return url.href;
+        } catch { /* Incomplete source URL. */ }
+        return '';
+    }
+
+    function resultMetadata(item, detail, engine) {
+        const get = (...keys) => resultText(...keys.map((key) => item[key]), ...keys.map((key) => detail[key]));
+        const base = resultUrl(engine.config?.engineUrl, KITE) || KITE;
+        const source = [item, detail].flatMap((row) => [row.link, row.detailLink, row.detail_link, row.url, row.href])
+            .map((value) => resultUrl(value, base)).find(Boolean);
+        const tags = [item.tags, detail.tags].flatMap((value) => Array.isArray(value) ? value : [value])
+            .map((tag) => resultText(tag, tag?.label, tag?.name, tag?.text)).filter(Boolean);
+        return {
+            engine: engine.label, source,
+            size: get('size', 'file_size'), date: get('date', 'publish_date', 'publish_time'),
+            searches: get('search_count'), tags: [...new Set(tags)].join('、'),
+            description: get('description', 'summary'), category: get('category', 'resource_type'),
+            files: get('file_count'), seeds: get('seeders', 'seeds'), peers: get('leechers', 'peers'),
+            downloads: get('downloads', 'download_count', 'completed'),
+            preview: resultUrl(get('preview_url', 'preview', 'cover', 'thumbnail'), source || base),
+        };
+    }
+
+    async function searchEngine(api, engine, code, signal) {
+        const options = { signal, timeout: 15000, silentToast: true };
+        const query = { query: code, page: 1, sort_key: engine.config?.defaultSort || 'default' };
+        const response = engine.config ? await api.search({ ...query, engine_config: engine.config }, options)
+            : await api.searchLocal({ ...query, resource_types: [] }, options);
+        const matches = [];
+        let unresolved = 0;
+        for (const item of kiteResults(response)) {
+            signal.throwIfAborted();
+            const name = String(item?.name ?? item?.title ?? item?.file_name ?? item?.text ?? '').trim();
+            if (!name || !titleMatches(name, code)) continue;
+            const source = item.link || item.detailLink || item.detail_link || item.url || item.href;
+            let detail = {};
+            let data = [item.magnet_url, item.magnet, item.magnet_link, item.magnetLink, item.magnetUrl, source].map(magnetData).find(Boolean);
+            if (!data && engine.config && typeof source === 'string' && source) {
+                try {
+                    const response = await api.getDetail({ engineConfig: engine.config, link: source }, options);
+                    detail = response?.data?.data ?? response?.data ?? {};
+                    data = magnetData(detail.magnet_link || detail.magnet_url || detail.magnet);
+                } catch { signal.throwIfAborted(); }
+            }
+            if (data) matches.push({ ...data, name, metadata: resultMetadata(item, detail, engine) });
+            else unresolved++;
+        }
+        return { matches, unresolved };
+    }
+
+    async function searchKite(api, engines, code, signal) {
+        const results = await Promise.allSettled(engines.map((engine) => searchEngine(api, engine, code, signal)));
+        signal.throwIfAborted();
+        const matches = [];
+        const errors = [];
+        let unresolved = 0;
+        results.forEach((result, index) => {
+            if (result.status === 'fulfilled') {
+                matches.push(...result.value.matches);
+                unresolved += result.value.unresolved;
+            } else {
+                const status = result.reason?.response?.status;
+                const message = status ? `HTTP ${status}` : result.reason?.message || '查询失败';
+                errors.push(`${engines[index].label} · ${message}`);
+            }
+        });
+        return { matches, unresolved, errors };
+    }
+
+    function copySync(value) {
+        const active = document.activeElement;
+        const textarea = element('textarea');
+        textarea.value = value;
+        textarea.readOnly = true;
+        textarea.style.cssText = 'position:fixed;left:-10000px;top:0;font-size:16px';
+        document.body.append(textarea);
+        try {
+            textarea.select();
+            return document.execCommand('copy');
+        } catch { return false; }
+        finally {
+            textarea.remove();
+            active?.focus({ preventScroll: true });
+        }
+    }
+
+    function batchPage(codes) {
+        addStyle();
+        const panel = element('section', '', 'jmk-ui jmk-float jmk-results');
+        panel.setAttribute('aria-label', '纸鸢批量磁力');
+        const status = statusLine();
+        const selection = statusLine();
+        const tools = element('div', '', 'jmk-actions');
+        const enginePicker = element('details', '', 'jmk-engines');
+        const engineSummary = element('summary', '搜索引擎');
+        const engineList = element('div', '', 'jmk-engine-list');
+        enginePicker.append(engineSummary, engineList);
+        enginePicker.open = true;
+        const results = element('div');
+        const manual = element('textarea');
+        manual.setAttribute('aria-label', '每行一条磁力链接');
+        manual.readOnly = true;
+        manual.hidden = true;
+        const nativeLink = link('标准磁力入口', '#', false);
+        nativeLink.hidden = true;
+        const items = new Map();
+        const chosen = new Set();
+        const engineChecks = new Map();
+        let selectIncoming = false;
+        let client;
+        let controller;
+        const start = button('开始搜索', () => run());
+        const stop = button('停止搜索', () => controller?.abort());
+        const all = button('全选结果', () => select(true));
+        const none = button('取消全选', () => select(false));
+        const copy = button('复制磁力', () => copyChosen(false));
+        const openApp = link('打开 115生活 App', '#', false);
+        openApp.addEventListener('click', launch115App);
+        const close = button('关闭', () => {
+            controller?.abort();
+            panel.remove();
+            history.replaceState(history.state, '', location.pathname + location.search);
+        });
+        tools.append(start, stop, all, none, copy, openApp, nativeLink, close);
+        panel.append(element('h2', '纸鸢批量磁力'), status, enginePicker, tools, selection, manual, results);
+        document.body.append(panel);
+
+        function selectedEngines() {
+            return client?.engines.filter(({ key }) => engineChecks.get(key)?.checked) || [];
+        }
+
+        function updateEngines() {
+            const selected = selectedEngines();
+            engineSummary.textContent = selected.length ? `搜索引擎（${selected.length}） · ${selected.map(({ label }) => label).join('、')}` : '搜索引擎 · 请至少勾选一个';
+            start.disabled = !!controller || !selected.length;
+            stop.disabled = !controller;
+            for (const checkbox of engineChecks.values()) checkbox.disabled = !!controller;
+        }
+
+        function mountEngines() {
+            const defaultEngine = client.engines.find(({ key, label, config }) =>
+                [key, label, config?.engineUrl].some((value) => /\bsukebei\b/i.test(String(value || '').replace(/_/g, '-'))));
+            for (const { key, label } of client.engines) {
+                const row = element('label', '', 'jmk-result');
+                const checkbox = element('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = key === defaultEngine?.key;
+                checkbox.addEventListener('change', updateEngines);
+                row.append(checkbox, element('span', label));
+                engineList.append(row);
+                engineChecks.set(key, checkbox);
+            }
+            status.textContent = defaultEngine ? `共 ${codes.length} 个番号，查询所选引擎的第一页。`
+                : '当前纸鸢规则没有可用的 Sukebei，请启用该引擎或勾选其他引擎。';
+            updateEngines();
+        }
+
+        function update() {
+            all.disabled = !items.size || chosen.size === items.size;
+            for (const control of [none, copy]) control.disabled = !chosen.size;
+            openApp.setAttribute('aria-disabled', String(!chosen.size));
+            openApp.tabIndex = chosen.size ? 0 : -1;
+            if (chosen.size) openApp.href = '#';
+            else openApp.removeAttribute('href');
+            nativeLink.hidden = true;
+            selection.textContent = `已选 ${chosen.size} / ${items.size} 条磁力，按哈希去重。`;
+        }
+
+        function select(checked) {
+            selectIncoming = checked;
+            chosen.clear();
+            for (const [key, item] of items) {
+                item.checkbox.checked = checked;
+                if (checked) chosen.add(key);
+            }
+            update();
+        }
+
+        function chosenLinks() {
+            return [...items].filter(([key]) => chosen.has(key)).map(([, item]) => item.uri);
+        }
+
+        function launch115App(event) {
+            const links = chosenLinks();
+            if (!event.isTrusted || !links.length) {
+                event.preventDefault();
+                return;
+            }
+            const destination = links.length === 1 ? links[0] : batchMagnetFor115(links);
+            if (!destination) {
+                event.preventDefault();
+                void copyChosen(true);
+                return;
+            }
+            openApp.href = destination;
+            nativeLink.href = links[0];
+            nativeLink.hidden = links.length === 1;
+            selection.textContent = links.length === 1 ? '已请求打开 115生活。'
+                : `已请求打开 115生活（${links.length} 条）。若云下载未逐行显示，可返回此页复制磁力。`;
+        }
+
+        async function copyChosen(toApp) {
+            const links = chosenLinks();
+            if (!links.length) return;
+            manual.hidden = true;
+            const value = links.join('\n');
+            let copied = copySync(value);
+            if (copied && toApp) {
+                selection.textContent = `已复制 ${links.length} 条，打开 App 后在云下载输入框中全选并粘贴。`;
+                nativeLink.href = links[0];
+                nativeLink.hidden = false;
+                window.open(links[0], '_blank', 'noopener');
+                return;
+            }
+            if (!copied && navigator.clipboard) {
+                try { await navigator.clipboard.writeText(value); copied = true; } catch { /* 提供手动复制。 */ }
+            }
+            if (!copied) {
+                manual.value = value;
+                manual.hidden = false;
+                manual.select();
+            }
+            selection.textContent = copied ? `已复制 ${links.length} 条，每行一条。` : '请长按下面的文本框，选择全选并复制。';
+            if (toApp) {
+                nativeLink.href = links[0];
+                nativeLink.hidden = false;
+                selection.textContent += ' 打开 App 后在云下载输入框中全选并粘贴。';
+            }
+        }
+
+        function updateMatchDetails(item) {
+            const sources = [...item.sources.values()];
+            const first = (key) => sources.find((source) => source[key])?.[key];
+            const date = first('date');
+            const searches = first('searches');
+            const seeds = first('seeds');
+            item.summary.textContent = [first('size'), date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] || date,
+                seeds && `做种 ${seeds}`, searches && `搜索 ${searches} 次`, [...new Set(sources.map(({ engine }) => engine))].join('、')]
+                .filter(Boolean).join(' · ');
+            if (item.details.hidden) return;
+
+            function fields(rows) {
+                const list = element('dl');
+                for (const [label, value] of rows) {
+                    if (!value) continue;
+                    const cell = element('dd');
+                    if (typeof value === 'string') cell.textContent = value;
+                    else cell.append(value);
+                    list.append(element('dt', label), cell);
+                }
+                return list;
+            }
+            item.details.replaceChildren(...sources.map((source) => fields([
+                ['引擎', source.engine], ['大小', source.size], ['日期', source.date],
+                ['搜索次数', source.searches], ['标签', source.tags], ['分类', source.category],
+                ['文件数', source.files], ['做种', source.seeds], ['下载中', source.peers], ['下载次数', source.downloads],
+                ['说明', source.description], ['来源', source.source && link('打开原条目', source.source)],
+                ['预览', source.preview && link('查看预览', source.preview)],
+            ])), fields([['哈希', item.key], ['磁力', item.uri]]));
+        }
+
+        function showMatches(group, code, { matches, unresolved, errors }) {
+            let added = 0;
+            for (const match of matches) {
+                const sourceKey = `${match.metadata.engine}\n${match.metadata.source || ''}`;
+                const existing = items.get(match.key);
+                if (existing) {
+                    const earlier = existing.sources.get(sourceKey) || {};
+                    existing.sources.set(sourceKey, { ...earlier, ...Object.fromEntries(Object.entries(match.metadata).filter(([, value]) => value)) });
+                    updateMatchDetails(existing);
+                    continue;
+                }
+                const row = element('article', '', 'jmk-match');
+                const label = element('label', '', 'jmk-match-select');
+                const checkbox = element('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = selectIncoming;
+                checkbox.setAttribute('aria-label', match.name);
+                checkbox.addEventListener('change', () => {
+                    if (checkbox.checked) chosen.add(match.key);
+                    else chosen.delete(match.key);
+                    update();
+                });
+                const text = element('span');
+                const title = element('span', match.name, 'jmk-match-title');
+                const summary = element('span', '', 'jmk-match-summary');
+                const details = element('div', '', 'jmk-match-details');
+                details.hidden = true;
+                const item = { ...match, checkbox, summary, details, sources: new Map([[sourceKey, match.metadata]]) };
+                const toggle = button('详情', () => {
+                    details.hidden = !details.hidden;
+                    toggle.setAttribute('aria-expanded', String(!details.hidden));
+                    toggle.textContent = details.hidden ? '详情' : '收起';
+                    row.classList.toggle('jmk-match-open', !details.hidden);
+                    if (details.hidden) details.replaceChildren();
+                    else updateMatchDetails(item);
+                });
+                toggle.className = 'jmk-match-toggle';
+                toggle.setAttribute('aria-expanded', 'false');
+                text.append(title, summary);
+                label.append(checkbox, text);
+                row.append(label, toggle, details);
+                group.append(row);
+                items.set(match.key, item);
+                updateMatchDetails(item);
+                if (selectIncoming) chosen.add(match.key);
+                added++;
+            }
+            if (!added) group.append(element('p', matches.length ? '匹配链接已在前面列出。' : '纸鸢已加载的结果中没有可复制的匹配磁力。'));
+            if (unresolved) group.append(element('p', `${unresolved} 条匹配结果未能读取链接。`));
+            for (const error of errors) group.append(element('p', error));
+            group.append(link(`在纸鸢查看 ${code}`, kiteSearch(code)));
+        }
+
+        async function run() {
+            const engines = selectedEngines();
+            if (controller || !engines.length) return;
+            controller = new AbortController();
+            const { signal } = controller;
+            items.clear();
+            chosen.clear();
+            selectIncoming = false;
+            manual.hidden = true;
+            nativeLink.hidden = true;
+            results.replaceChildren();
+            enginePicker.open = false;
+            update();
+            updateEngines();
+            let completed = 0;
+            let failed = 0;
+            try {
+                for (const code of codes) {
+                    signal.throwIfAborted();
+                    status.textContent = `正在查询 ${completed + 1} / ${codes.length} · ${code}`;
+                    const group = element('section', '', 'jmk-group');
+                    group.append(element('h3', code));
+                    try {
+                        const found = await searchKite(client.api, engines, code, signal);
+                        if (found.errors.length === engines.length) failed++;
+                        showMatches(group, code, found);
+                    } catch (error) {
+                        if (signal.aborted) throw error;
+                        failed++;
+                        group.append(element('p', error.message || '搜索失败'), link('在纸鸢打开', kiteSearch(code)));
+                    }
+                    results.append(group);
+                    completed++;
+                    update();
+                    if (completed < codes.length) await wait(350, signal);
+                }
+            } catch (error) {
+                if (!signal.aborted) status.textContent = error.message || '批量搜索中断。';
+            } finally {
+                const stopped = signal.aborted ? '已停止' : '已完成';
+                status.textContent = `${stopped} ${completed} / ${codes.length} 个番号${failed ? `，${failed} 个搜索失败` : ''}。`;
+                controller = undefined;
+                updateEngines();
+            }
+        }
+
+        update();
+        updateEngines();
+        status.textContent = '正在读取纸鸢已启用的搜索引擎…';
+        kiteClient().then((loaded) => {
+            if (!panel.isConnected) return;
+            client = loaded;
+            mountEngines();
+        }).catch((error) => {
+            status.textContent = error.message || '引擎读取失败，请刷新后重试。';
+        });
+    }
+
+    if (SOURCE_HOST === 'magnet.kiteyuan.info') {
+        const candidates = readList(hashValue(BATCH_HASH));
+        const codes = [...new Map(candidates.map((code) => [codeKey(code), code])).values()];
+        if (codes.length) batchPage(codes);
+    } else if (/(^|\.)sehuatang\.org$/.test(SOURCE_HOST)) {
+        submitForumSearch();
+    } else if (SOURCE_HOST === 'javtrailers.com' || SOURCE_HOST === 'supjav.com') {
+        sourcePage();
+    }
+})();

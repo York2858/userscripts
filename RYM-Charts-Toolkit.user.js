@@ -1,0 +1,2982 @@
+// ==UserScript==
+// @name         RYM 榜单工具包
+// @namespace    local.rym-charts-toolkit
+// @version      1.5.7
+// @updateURL    https://gitee.com/lijiaxin2858/userscripts/raw/master/RYM-Charts-Toolkit.user.js
+// @downloadURL  https://gitee.com/lijiaxin2858/userscripts/raw/master/RYM-Charts-Toolkit.user.js
+// @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键与分页加载。
+// @author       local
+// @match        https://rateyourmusic.com/*
+// @match        https://www.rateyourmusic.com/*
+// @run-at       document-end
+// @grant        none
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    if (window.top !== window.self) return;
+
+    const ITEM_SELECTOR = '.page_charts_section_charts_item';
+    const CHART_SECTION_SELECTOR = '#page_charts_section_charts, .page_charts_section_charts';
+    const CHART_ARTIST_SELECTOR = '.page_charts_section_charts_item_credited_links_primary';
+    const CHART_RANK_SELECTOR = '.page_charts_section_charts_item_rank, .page_charts_section_charts_item_number';
+    const mobileChartLayout = window.matchMedia('(max-width:640px)');
+    // 榜单界面只在 /charts/ 下挂载；去广告则全站生效。
+    const IS_CHART_PAGE = /^\/charts(?:\/|$)/.test(location.pathname);
+    const MARK_KEY = 'rymtk:marks';
+    const SNAPSHOT_KEY = 'rymtk:snapshots';
+    const POSITION_KEY = 'rymtk:eye-position';
+    const OPEN_KEY = 'rymtk:panel-open';
+    const MARQUEE_SPEED_KEY = 'rymtk:marquee-speed';
+    const SETTINGS_PREFIX = 'rymtk:settings:';
+    const DEFAULT_SETTINGS = {
+        query: '', yearFrom: '', yearTo: '', minRating: '', minRatings: '',
+        favOnly: false, hideHeard: false, showHidden: false, compact: false, noAds: true, sort: 'rank',
+    };
+    const FORMATS = {
+        csv: { label: 'CSV（Excel）', ext: 'csv', mime: 'text/csv;charset=utf-8' },
+        tsv: { label: 'TSV', ext: 'tsv', mime: 'text/tab-separated-values;charset=utf-8' },
+        markdown: { label: 'Markdown 表格', ext: 'md', mime: 'text/markdown;charset=utf-8' },
+        json: { label: 'JSON', ext: 'json', mime: 'application/json;charset=utf-8' },
+        text: { label: '纯文本列表', ext: 'txt', mime: 'text/plain;charset=utf-8' },
+    };
+    const RATING_BINS = [
+        ['< 3.0', (rating) => rating > 0 && rating < 3],
+        ['3.0–3.49', (rating) => rating >= 3 && rating < 3.5],
+        ['3.5–3.99', (rating) => rating >= 3.5 && rating < 4],
+        ['4.0–4.24', (rating) => rating >= 4 && rating < 4.25],
+        ['4.25–4.49', (rating) => rating >= 4.25 && rating < 4.5],
+        ['4.5–4.74', (rating) => rating >= 4.5 && rating < 4.75],
+        ['4.75–5.0', (rating) => rating >= 4.75],
+        ['无评分', (rating) => !rating],
+    ];
+    const LASTFM_KEY = 'rymtk:lastfm';
+    const LASTFM_API = 'https://ws.audioscrobbler.com/2.0/';
+    const LASTFM_CREATE_URL = 'https://www.last.fm/api/account/create';
+    const LASTFM_STOPWORDS = new Set([
+        'the', 'a', 'an', 'and', 'with', 'feat', 'ft', 'featuring', 'vs', 'versus',
+        'artist', 'band', 'music', 'records', 'record', 'official', 'topic', 'vevo',
+    ]);
+    const EYE_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10"/><path d="M9 20V4"/><path d="M14 20v-7"/><path d="M19 20V8"/></svg>';
+    const SHORTCUTS = [
+        ['/', '聚焦搜索框'],
+        ['j / k', '向下 / 向上移动高亮'],
+        ['Enter', '打开当前歌曲的 RYM 页面'],
+        ['p', '打开当前歌曲的试听菜单'],
+        ['f', '收藏 / 取消收藏当前歌曲'],
+        ['v', '标记 / 取消「听过」'],
+        ['x', '隐藏 / 恢复当前歌曲'],
+        ['r', '随机抽一首并打开'],
+        ['t', '打开榜单统计'],
+        ['e', '打开导出窗口'],
+        ['Esc', '关闭窗口 / 收起工具包'],
+        ['?', '显示本帮助'],
+    ];
+
+    const state = {
+        chartKey: chartKey(),
+        rows: [],
+        lists: [],
+        marks: loadMarks(),
+        snapshots: loadSnapshots(),
+        settings: { ...DEFAULT_SETTINGS },
+        lastfm: loadLastfm(),
+        highlightedKey: '',
+        nextUrl: null,
+        modal: null,
+        playMenu: null,
+        menuBackdrop: null,
+        scanning: false,
+        sorting: false,
+        settingsTimer: 0,
+        statusTimer: 0,
+    };
+
+    let ui = null;
+    const savedMarqueeSpeed = getJSON(MARQUEE_SPEED_KEY, 32);
+    let marqueeSpeed = Number.isInteger(savedMarqueeSpeed) && savedMarqueeSpeed >= 0 && savedMarqueeSpeed <= 120
+        ? savedMarqueeSpeed : 32;
+
+    // #region 基础工具
+
+    function element(tag, text = '', className = '') {
+        const node = document.createElement(tag);
+        if (text) node.textContent = text;
+        if (className) node.className = className;
+        return node;
+    }
+
+    function button(label, action, className = '') {
+        const node = element('button', label, className);
+        node.type = 'button';
+        node.addEventListener('click', action);
+        return node;
+    }
+
+    function linkElement(label, href, className = '') {
+        const node = element('a', label, className);
+        node.href = href;
+        node.target = '_blank';
+        node.rel = 'noopener noreferrer';
+        return node;
+    }
+
+    function getJSON(key, fallback) {
+        try {
+            const raw = localStorage.getItem(key);
+            return raw === null ? fallback : JSON.parse(raw);
+        } catch {
+            return fallback;
+        }
+    }
+
+    function setJSON(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* 本地存储不可用时仅本次有效。 */ }
+    }
+
+    function normalize(value) {
+        return String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function cleanText(node) {
+        return String(node?.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function plainText(value) {
+        return String(value ?? '').replace(/\s+/g, ' ').trim();
+    }
+
+    function parseCount(value) {
+        const text = String(value || '').replace(/,/g, '');
+        const match = text.match(/(\d+(?:\.\d+)?)\s*([kKmM])?/);
+        if (!match) return 0;
+        let number = Number.parseFloat(match[1]);
+        if (!Number.isFinite(number)) return 0;
+        if ((match[2] || '').toLowerCase() === 'k') number *= 1e3;
+        if ((match[2] || '').toLowerCase() === 'm') number *= 1e6;
+        return Math.round(number);
+    }
+
+    function formatNumber(value) {
+        return Number(value || 0).toLocaleString('zh-CN');
+    }
+
+    function wait(ms) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function chartKey() {
+        const params = new URLSearchParams(location.search);
+        for (const key of [...params.keys()]) {
+            if (key.startsWith('_wl_') || key.startsWith('utm_') || key === 'page') params.delete(key);
+        }
+        const query = params.toString();
+        return location.pathname.replace(/\/+$/, '') + (query ? `?${query}` : '');
+    }
+
+    function loadMarks() {
+        const raw = getJSON(MARK_KEY, {});
+        const list = (value) => Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+        return {
+            fav: new Set(list(raw?.fav)),
+            heard: new Set(list(raw?.heard)),
+            hidden: new Set(list(raw?.hidden)),
+        };
+    }
+
+    function saveMarks() {
+        setJSON(MARK_KEY, {
+            fav: [...state.marks.fav],
+            heard: [...state.marks.heard],
+            hidden: [...state.marks.hidden],
+        });
+    }
+
+    function loadSnapshots() {
+        const raw = getJSON(SNAPSHOT_KEY, {});
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    }
+
+    function loadSettings() {
+        const raw = getJSON(SETTINGS_PREFIX + state.chartKey, {});
+        const settings = { ...DEFAULT_SETTINGS };
+        for (const key of Object.keys(DEFAULT_SETTINGS)) {
+            if (raw && Object.prototype.hasOwnProperty.call(raw, key) && typeof raw[key] === typeof DEFAULT_SETTINGS[key]) {
+                settings[key] = raw[key];
+            }
+        }
+        return settings;
+    }
+
+    function loadLastfm() {
+        const raw = getJSON(LASTFM_KEY, {});
+        return {
+            username: typeof raw?.username === 'string' ? raw.username : '',
+            apiKey: typeof raw?.apiKey === 'string' ? raw.apiKey : '',
+        };
+    }
+
+    function saveLastfm() {
+        setJSON(LASTFM_KEY, state.lastfm);
+    }
+
+    function copySync(value) {
+        const active = document.activeElement;
+        const textarea = element('textarea');
+        textarea.value = value;
+        textarea.readOnly = true;
+        textarea.style.cssText = 'position:fixed;left:-10000px;top:0;font-size:16px';
+        document.body.append(textarea);
+        try {
+            textarea.select();
+            return document.execCommand('copy');
+        } catch {
+            return false;
+        } finally {
+            textarea.remove();
+            active?.focus?.({ preventScroll: true });
+        }
+    }
+
+    async function copyText(value) {
+        try {
+            if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(value);
+                return true;
+            }
+        } catch { /* 退回到 execCommand。 */ }
+        return copySync(value);
+    }
+
+    function download(text, filename, mime) {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const anchor = element('a');
+        anchor.href = url;
+        anchor.download = filename;
+        anchor.style.display = 'none';
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    // #endregion
+    // #region 榜单解析
+
+    // 脚本支持站点榜单，以及页面上任何成组的歌曲 / 专辑列表：
+    // 歌手页唱片目录、歌手页热门歌曲、用户歌单、流派页、搜索结果等。
+    // 同一页面可能有多组列表，面板里用「列表」下拉切换。
+    const GENERIC_LINK_SELECTOR = 'a[href*="/release/"], a[href*="/song/"]';
+
+    let activeList = null;
+
+    function isOwnNode(node) {
+        return !!node?.closest?.('.rymtk-ui, .rymtk-actions, .rymtk-menu, .rymtk-backdrop, .rymtk-cover-score, .rymtk-name-text');
+    }
+
+    function queryList(def, root = document) {
+        return [...root.querySelectorAll(def.selector)].filter((item) => !isOwnNode(item));
+    }
+
+    // 一条列表项可能同时有封面链接和标题链接（甚至歌词锚点），
+    // 所以「一条」的标准是：包含 1–4 个歌曲/专辑链接，且不是整块列表。
+    function itemLinks(el) {
+        return el ? [...el.querySelectorAll(GENERIC_LINK_SELECTOR)] : [];
+    }
+
+    function isListItem(el) {
+        const links = itemLinks(el);
+        return links.length >= 1 && links.length <= 4;
+    }
+
+    // 从一条歌曲/专辑链接往上爬，找到「同一父元素下重复出现」的那个块，
+    // 也就是列表里的一条。这样不用为每种页面硬编码类名。
+    function repeatedItemFor(link) {
+        let el = link;
+        let parent = el.parentElement;
+        while (parent && parent !== document.body && parent !== document.documentElement) {
+            const kids = [...parent.children];
+            if (kids.length >= 2 && kids.length <= 400) {
+                const sig = `${el.tagName}|${el.className}`;
+                const same = kids.filter((kid) => `${kid.tagName}|${kid.className}` === sig);
+                // 列表容器里常夹着标题、展开区等不同类的块，所以只看
+                // 「同类兄弟 ≥ 2 且每个都像一条列表项」，不要求占满整个容器。
+                if (same.length >= 2 && same.every(isListItem)) {
+                    return el;
+                }
+            }
+            el = parent;
+            parent = el.parentElement;
+        }
+        return null;
+    }
+
+    // 容器里只保留和样本同类、且像列表项的那些兄弟，跳过分组标题等杂项。
+    function genericListItems(container, sample) {
+        const sig = sample ? `${sample.tagName}|${sample.className}` : '';
+        return [...container.children].filter((el) =>
+            el.nodeType === 1 && isListItem(el) && !isOwnNode(el)
+            && (!sig || `${el.tagName}|${el.className}` === sig));
+    }
+
+    function listHeading(container) {
+        // 往上找最近的标题，用于给下拉框起名字（Album / Single / 歌单标题等）。
+        let node = container;
+        for (let depth = 0; depth < 5 && node; depth++) {
+            let prev = node.previousElementSibling;
+            while (prev) {
+                if (/^H[1-4]$/.test(prev.tagName)) return cleanText(prev).slice(0, 24);
+                const inner = prev.querySelector?.('h2, h3, h4, .section_header, .ui_header');
+                if (inner) return cleanText(inner).slice(0, 24);
+                prev = prev.previousElementSibling;
+            }
+            const parent = node.parentElement;
+            if (!parent) break;
+            const head = parent.querySelector?.(':scope > h1, :scope > h2, :scope > h3, :scope > h4');
+            if (head) return cleanText(head).slice(0, 24);
+            node = parent;
+        }
+        return '';
+    }
+
+    function detectGenericLists() {
+        const links = [...document.querySelectorAll(GENERIC_LINK_SELECTOR)]
+            .filter((link) => !isOwnNode(link) && !link.closest(CHART_SECTION_SELECTOR));
+        const items = new Set();
+        for (const link of links) {
+            const item = repeatedItemFor(link);
+            if (item) items.add(item);
+        }
+        const byParent = new Map();
+        for (const item of items) {
+            const parent = item.parentElement;
+            if (!parent) continue;
+            if (!byParent.has(parent)) byParent.set(parent, []);
+            byParent.get(parent).push(item);
+        }
+        const lists = [];
+        for (const [container, group] of byParent) {
+            if (group.length < 2) continue;
+            // 同一个容器可能混着专辑和单曲，以占多数的类型为准。
+            const songs = group.filter((el) => el.querySelector('a[href*="/song/"]')).length;
+            const kind = songs * 2 > group.length ? 'songs' : 'albums';
+            lists.push({
+                type: 'generic',
+                kind,
+                label: kind === 'songs' ? '歌曲' : '专辑',
+                heading: listHeading(container),
+                container,
+                sample: group[0],
+                count: group.length,
+            });
+        }
+        lists.sort((a, b) =>
+            (a.container.compareDocumentPosition(b.container) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+        const seen = new Map();
+        for (const list of lists) {
+            const base = list.heading || list.label;
+            const n = (seen.get(base) || 0) + 1;
+            seen.set(base, n);
+            list.display = n > 1 ? `${base} ${n}` : base;
+        }
+        return lists;
+    }
+
+    function detectLists() {
+        const lists = [];
+        const chartItems = queryList({ selector: ITEM_SELECTOR });
+        if (chartItems.length >= 2) {
+            lists.push({ type: 'charts', selector: ITEM_SELECTOR, label: '榜单', display: '榜单', container: null, count: chartItems.length });
+        }
+        for (const list of detectGenericLists()) {
+            // 榜单页里榜单条目本身也是「专辑链接组」，避免重复出现。
+            if (lists.length && chartItems.some((item) => list.container.contains(item))) continue;
+            lists.push(list);
+        }
+        return lists;
+    }
+
+    function listItems() {
+        if (!activeList) return [];
+        if (activeList.type === 'charts') return queryList(activeList);
+        return genericListItems(activeList.container, activeList.sample);
+    }
+
+    // RYM 把每条榜单包在 .page_section_charts_item_wrapper 里，排名数字由
+    // wrapper 内联的 counter-reset:component_charts_counter N 经 CSS 计数器渲染，
+    // 条目本身没有排名文本。搬动/追加条目时必须连同 wrapper 一起处理，否则
+    // 计数器的值会错乱（全部沿用第一个 wrapper 的 1）。
+    function isItemWrapper(node) {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.classList?.contains('page_section_charts_item_wrapper')) return true;
+        if (/^pos\d+$/.test(node.id || '')) return true;
+        return /counter-reset\s*:\s*component_charts_counter/i.test(node.getAttribute?.('style') || '');
+    }
+
+    function wrapperRank(node) {
+        if (!isItemWrapper(node)) return 0;
+        const style = node.getAttribute?.('style') || '';
+        const counter = style.match(/counter-reset\s*:\s*component_charts_counter\s+(-?\d+)/i);
+        if (counter) return Number.parseInt(counter[1], 10) || 0;
+        const pos = /^pos(\d+)$/.exec(node.id || '');
+        return pos ? Number.parseInt(pos[1], 10) || 0 : 0;
+    }
+
+    function itemWrapper(item) {
+        const parent = item?.parentElement;
+        return isItemWrapper(parent) ? parent : null;
+    }
+
+    function listContainer() {
+        if (activeList && activeList.type !== 'charts') return activeList.container;
+        const first = state.rows[0]?.el || listItems()[0];
+        if (first) {
+            // 从条目往上爬，跳过它自己的 wrapper，避免把列表容器误判成某个 wrapper。
+            let node = first.parentElement;
+            while (node && node !== document.body && isItemWrapper(node)) node = node.parentElement;
+            if (node) return node;
+        }
+        return document.querySelector('.page_charts_section_charts_items')
+            || document.querySelector(CHART_SECTION_SELECTOR);
+    }
+
+    function itemRank(item) {
+        // 追加条目由脚本显式写入排名，最可信。
+        const override = Number.parseInt(item.dataset?.rymtkRank || '', 10) || 0;
+        if (override) return override;
+        // RYM 当前用 wrapper 上的 CSS 计数器显示排名，这是页面自己的权威值。
+        // 必须优先于文字解析：某些条目带有图表升降标记，宽松的 class 选择器
+        // 会误抓到 "1" 之类的数字，导致这些条目被当成第 1 名、列表顺序错乱。
+        const fromWrapper = wrapperRank(item.parentElement);
+        if (fromWrapper) return fromWrapper;
+        const rankNode = item.querySelector(CHART_RANK_SELECTOR);
+        return Number.parseInt(cleanText(rankNode).replace(/\D+/g, ''), 10) || 0;
+    }
+
+    // RYM 的封面用 lazysizes 懒加载：下一页 HTML 里 <img> 的 src 只是一张
+    // 1x1 透明占位图，真正的地址放在 data-src / data-srcset 上，等图片接近
+    // 视口时再由 lazysizes 换上去。克隆出来的条目不会被 lazysizes 接管，
+    // 所以封面会一直停在透明占位图上（看起来是一块空白）。这里手动完成
+    // lazysizes 该做的事：把 data-src(set) 换回 src(set)，并补上淡入 class。
+    function activateLazyMedia(root) {
+        if (!root || root.nodeType !== 1) return;
+        const sources = root.matches('source') ? [root] : [...root.querySelectorAll('source')];
+        for (const source of sources) {
+            const dataSrcset = source.getAttribute('data-srcset');
+            if (dataSrcset) {
+                source.setAttribute('srcset', dataSrcset);
+                source.removeAttribute('data-srcset');
+            }
+        }
+        const images = root.matches('img') ? [root] : [...root.querySelectorAll('img')];
+        for (const img of images) {
+            const dataSrcset = img.getAttribute('data-srcset');
+            if (dataSrcset) {
+                img.setAttribute('srcset', dataSrcset);
+                img.removeAttribute('data-srcset');
+            }
+            const dataSizes = img.getAttribute('data-sizes');
+            if (dataSizes && dataSizes !== 'auto') {
+                img.setAttribute('sizes', dataSizes);
+                img.removeAttribute('data-sizes');
+            }
+            const dataSrc = img.getAttribute('data-src');
+            if (dataSrc) {
+                img.setAttribute('src', dataSrc);
+                img.removeAttribute('data-src');
+            }
+            if (img.getAttribute('loading') === 'lazy') img.removeAttribute('loading');
+            // RYM 的淡入 class 由 onload 在第二次加载时加到 <picture> 上，
+            // 克隆节点不会再走一遍，这里直接补齐。
+            const picture = img.parentElement;
+            const fadeClass = (img.dataset?.class || '').trim();
+            if (picture && fadeClass) {
+                for (const name of fadeClass.split(/\s+/)) if (name) picture.classList.add(name);
+            }
+        }
+        const pictures = root.matches('picture') ? [root] : [...root.querySelectorAll('picture')];
+        for (const picture of pictures) {
+            if (picture.classList.contains('lazyload') || picture.classList.contains('lazyloading')) {
+                picture.classList.remove('lazyload', 'lazyloading');
+                picture.classList.add('lazyloaded');
+            }
+        }
+    }
+
+    // 取封面真实地址：优先 currentSrc，但跳过 data: 占位图，退到 data-src。
+    function coverUrl(image) {
+        if (!image) return '';
+        const current = image.currentSrc || '';
+        if (current && !/^data:/i.test(current)) return current;
+        const dataSrc = image.getAttribute('data-src') || '';
+        if (dataSrc) return dataSrc;
+        const src = image.getAttribute('src') || '';
+        if (src && !/^data:/i.test(src)) return src;
+        const srcset = (image.getAttribute('data-srcset') || image.getAttribute('srcset') || '').trim().split(/\s+/)[0] || '';
+        return srcset;
+    }
+
+    function coverImage(item) {
+        const known = item.querySelector('.page_charts_section_charts_item_image img, .page_charts_section_charts_item_image_link img');
+        if (known) return known;
+        return [...item.querySelectorAll('img')].find((image) =>
+            !/star|metadata|icon|spacer|blank/i.test(`${coverUrl(image)} ${image.className}`));
+    }
+
+    function genericTitleLink(item) {
+        return itemLinks(item).find((link) => cleanText(link)) || item.querySelector(GENERIC_LINK_SELECTOR);
+    }
+
+    function readItemRatings(item) {
+        const songStats = item.querySelector('.page_artist_tracks_track_stats_scores');
+        const average = item.querySelector('.page_charts_section_charts_item_details_average_num, .component_discography_item_details_average_num, .disco_avg_rating, .newreleases_avg_rating_stat, .average-rating, .rating-average, [itemprop="ratingValue"], [class*="details_average"] [class*="num"]')
+            || (songStats?.children.length > 1 ? songStats.firstElementChild : null);
+        const count = item.querySelector('.page_charts_section_charts_item_details_ratings, .component_discography_item_details_ratings, .disco_ratings, .newreleases_ratings_stat, .rating-count, [itemprop="ratingCount"], [class*="details_ratings"]')
+            || (songStats?.children.length > 1 ? songStats.lastElementChild : null);
+        const averageText = average?.getAttribute('content') || cleanText(average);
+        const value = Number.parseFloat(averageText.match(/\d+(?:\.\d+)?/)?.[0]);
+        const rating = value > 0 && value <= 5 ? value : 0;
+
+        const abbr = count?.querySelector('.abbr') || count;
+        const detail = item.querySelector('.page_charts_section_charts_item_details');
+        const countText = [cleanText(count?.querySelector('.full')), abbr?.getAttribute('title'),
+            abbr?.getAttribute('content'), cleanText(abbr)]
+            .map((text) => text?.match(/^\s*\(?\s*(\d[\d,]*(?:\.\d+)?\s*[kKmM]?)(?=\s*(?:\)|ratings?\b|votes?\b|$))/i)?.[1]?.trim())
+            .find(Boolean) || cleanText(detail).match(/\(([\d,.]+\s*[kKmM]?)\)/)?.[1];
+        const ratings = parseCount(countText);
+        const ratingsLabel = countText && (/[kKmM]$/.test(countText) ? countText : formatNumber(ratings));
+        return { rating, ratings, ratingsLabel };
+    }
+
+    function pageArtistName() {
+        return cleanText(document.querySelector('h1, .artist_name, .page_artist_name'));
+    }
+
+    function releaseKey(href, title) {
+        let url = '';
+        let key = '';
+        if (href) {
+            try {
+                const parsed = new URL(href, location.origin);
+                url = parsed.href;
+                key = parsed.pathname.replace(/\/+$/, '');
+            } catch { }
+        }
+        return { url, key: key || title || '' };
+    }
+
+    // 通用列表条目解析：不依赖具体类名，尽量从一条里找出标题、歌手、年份、评分。
+    function extractGeneric(item) {
+        const link = genericTitleLink(item);
+        let title = cleanText(link) || link?.getAttribute('title') || '';
+        if (!title) {
+            const heading = item.querySelector('h2, h3, h4, .title, [class*="title"]');
+            title = cleanText(heading);
+        }
+        const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分/g, ' ');
+        const yearMatch = text.match(/\b(?:18|19|20)\d{2}\b/);
+        const year = yearMatch ? Number.parseInt(yearMatch[0], 10) : '';
+        let artist = '';
+        const artistLink = item.querySelector('a[href*="/artist/"]');
+        if (artistLink) artist = cleanText(artistLink);
+        if (!artist) {
+            const pageName = pageArtistName();
+            // 歌手页本身就是一个歌手，列表条目里不再重复歌手名。
+            artist = pageName && title && !pageName.includes(title) ? pageName : '';
+        }
+
+        const nativeRatings = readItemRatings(item);
+        let { rating, ratings } = nativeRatings;
+        for (const node of item.querySelectorAll('*')) {
+            if (rating && (nativeRatings.ratingsLabel || ratings)) break;
+            if (isOwnNode(node)) continue;
+            if (node.children.length) continue;
+            const value = cleanText(node);
+            if (!value || value.length > 24) continue;
+            const cls = String(node.className || '');
+            if (!rating && /^(?:[0-5](?:\.\d{1,2})?|n\/a)$/.test(value) && !/count|ratings|reviews/i.test(cls)) {
+                const number = Number.parseFloat(value);
+                if (number > 0 && number <= 5) rating = number;
+                continue;
+            }
+            if (!nativeRatings.ratingsLabel && !ratings && /^\d+(?:,\d{3})*(?:\.\d+)?\s*[kKmM]?$/.test(value) && /ratings|votes/i.test(cls)) {
+                ratings = parseCount(value);
+            }
+        }
+
+        const { url, key } = releaseKey(link?.getAttribute('href'), title);
+        return {
+            rank: 0, title, artist, year, rating, ratings,
+            genres: [], cover: coverUrl(item.querySelector('img')), url, key,
+        };
+    }
+
+    function extract(item, index) {
+        if (activeList?.type === 'generic') return extractGeneric(item);
+        const releaseLink = item.querySelector('a.page_charts_section_charts_item_link.song')
+            || item.querySelector('a.page_charts_section_charts_item_link.release')
+            || item.querySelector('a[href*="/song/"]')
+            || item.querySelector('a[href*="/release/song/"]')
+            || item.querySelector('a[href*="/release/album/"]')
+            || item.querySelector('a[href*="/release/"]')
+            || item.querySelector('.page_charts_section_charts_item_image_link[href]');
+        const titleNode = releaseLink?.querySelector('.ui_name_locale_original')
+            || item.querySelector('.page_charts_section_charts_item_title .ui_name_locale_original')
+            || (cleanText(releaseLink) ? releaseLink : null)
+            || item.querySelector('.page_charts_section_charts_item_title')
+            || releaseLink;
+        let title = cleanText(titleNode).replace(/[★✓▶✕↺]/g, ' ').replace(/\s+/g, ' ').trim();
+        const primary = item.querySelector('.page_charts_section_charts_item_credited_links_primary');
+        const primaryArtists = [...(primary?.querySelectorAll('a.artist') || [])]
+            .map((node) => cleanText(node).replace(/^[\s/&,]+|[\s/&,]+$/g, ''))
+            .filter(Boolean);
+        const artistNode = primary?.querySelector('a.artist')
+            || item.querySelector('a.artist')
+            || item.querySelector('[class*="credited"] a[href*="/artist/"]')
+            || item.querySelector('a[href*="/artist/"]');
+        let artist = primaryArtists.length ? [...new Set(primaryArtists)].join(' / ') : cleanText(primary) || cleanText(artistNode);
+        artist = artist.replace(/\blyrics\b/gi, ' ').replace(/\s*\/\s*\/\s*/g, ' / ')
+            .replace(/^[\s/&,]+|[\s/&,]+$/g, '').replace(/\s+/g, ' ').trim();
+        if (!artist) {
+            const split = title.match(/^(.+?)\s+[–—]\s+(.+)$/);
+            if (split) {
+                artist = split[1].trim();
+                title = split[2].trim();
+            }
+        }
+
+        const rank = itemRank(item);
+
+        const { rating, ratings } = readItemRatings(item);
+
+        const dateNode = item.querySelector('.page_charts_section_charts_item_title_date_compact, time, [class*="title_date"], [class*="date_compact"]');
+        let year = 0;
+        const yearMatch = cleanText(dateNode).match(/\b(?:18|19|20)\d{2}\b/);
+        if (yearMatch) year = Number.parseInt(yearMatch[0], 10);
+        if (!year) {
+            const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分|\d{1,3}(?:,\d{3})+/g, ' ');
+            const fallback = text.match(/(?:^|[^\d])((?:18|19|20)\d{2})(?!\d)/);
+            if (fallback) year = Number.parseInt(fallback[1], 10);
+        }
+
+        const image = coverImage(item) || item.querySelector('img');
+        const coverRaw = coverUrl(image);
+        let cover = '';
+        if (coverRaw) {
+            try { cover = new URL(coverRaw, location.origin).href; } catch { cover = coverRaw; }
+        }
+
+        const genres = [...new Set([...item.querySelectorAll('a[href*="/genre/"]')].map(cleanText).filter(Boolean))];
+
+        const href = releaseLink?.getAttribute('href')
+            || item.querySelector('a[href*="/song/"]')?.getAttribute('href')
+            || '';
+        let url = '';
+        let key = '';
+        if (href) {
+            try {
+                const parsed = new URL(href, location.origin);
+                url = parsed.href;
+                key = parsed.pathname.replace(/\/+$/, '');
+            } catch { /* 使用标题兜底。 */ }
+        }
+        if (!key) key = `item::${normalize(artist)}::${normalize(title)}`;
+
+        return {
+            index, rank, title, artist, year, rating, ratings,
+            genres, cover, url, key,
+        };
+    }
+
+    // #endregion
+    // #region Last.fm 导入
+
+    function chartType() {
+        if (/\/charts\/top\/song\//.test(location.pathname)) return 'song';
+        if (/\/charts\/top\/album\//.test(location.pathname)) return 'album';
+        const path = state.rows[0]?.data.url || '';
+        if (/\/song\//.test(path)) return 'song';
+        if (/\/release\/album\//.test(path)) return 'album';
+        return '';
+    }
+
+    async function lastfmRequest(method, params = {}) {
+        const url = new URL(LASTFM_API);
+        url.searchParams.set('method', method);
+        url.searchParams.set('api_key', state.lastfm.apiKey.trim());
+        url.searchParams.set('format', 'json');
+        for (const [key, value] of Object.entries(params)) {
+            if (value === undefined || value === '') continue;
+            url.searchParams.set(key, String(value));
+        }
+        const response = await fetch(url, { credentials: 'omit' });
+        let data = null;
+        try { data = await response.json(); } catch { /* 错误响应可能不是 JSON。 */ }
+        if (data?.error) {
+            const messages = {
+                6: 'Last.fm 用户名不存在。',
+                8: 'Last.fm 操作失败，请稍后重试。',
+                10: 'API Key 无效，请检查后重试。',
+                26: 'API Key 已被停用。',
+                29: '请求过于频繁，请稍后再试。',
+            };
+            throw new Error(messages[data.error] || `Last.fm 返回错误：${data.message || data.error}`);
+        }
+        if (!response.ok) throw new Error(`Last.fm 请求失败：HTTP ${response.status}`);
+        return data;
+    }
+
+    function lastfmBlock(method, data) {
+        const key = {
+            'user.getTopAlbums': 'topalbums',
+            'user.getTopTracks': 'toptracks',
+            'user.getRecentTracks': 'recenttracks',
+            'user.getLovedTracks': 'lovedtracks',
+        }[method];
+        return data?.[key];
+    }
+
+    async function lastfmPages(method, params, { maxPages = 5, limit = 200, onProgress } = {}) {
+        const items = [];
+        let page = 1;
+        let totalPages = 1;
+        do {
+            onProgress?.(page, totalPages);
+            const data = await lastfmRequest(method, { ...params, limit, page });
+            const block = lastfmBlock(method, data);
+            const rows = block?.album || block?.track || [];
+            items.push(...(Array.isArray(rows) ? rows : [rows]).filter(Boolean));
+            totalPages = Number.parseInt(block?.['@attr']?.totalPages, 10) || 1;
+            if (page >= totalPages || page >= maxPages) break;
+            page++;
+            await wait(250);
+        } while (true);
+        return items;
+    }
+
+    function lastfmArtistName(item) {
+        const artist = item?.artist;
+        const name = typeof artist === 'string' ? artist : (artist?.name || artist?.['#text'] || '');
+        return plainText(name);
+    }
+
+    function lastfmFold(value) {
+        return normalize(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function lastfmTitleKey(value) {
+        return lastfmFold(value)
+            .replace(/[\(\[](?:[^)\]]*(?:remaster|deluxe|expanded|anniversary|edition|bonus|special|collector|limited|reissue|version)[^)\]]*)[\)\]]/gi, ' ')
+            .replace(/[\(\[](?:[^)\]]*(?:feat\.?|ft\.?|featuring)\s+[^)\]]*)[\)\]]/gi, ' ')
+            .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, ' ')
+            .replace(/\s+-\s+(?:remaster(?:ed)?|deluxe|expanded|anniversary|.*?\bedition).*$/i, ' ')
+            .replace(/[^\p{L}\p{N}]+/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function lastfmTokens(value) {
+        return new Set(
+            lastfmFold(value)
+                .replace(/[^\p{L}\p{N}]+/gu, ' ')
+                .split(/\s+/)
+                .filter((token) => token.length > 1 && !LASTFM_STOPWORDS.has(token)),
+        );
+    }
+
+    function lastfmArtistMatches(rowTokens, lfmTokens) {
+        if (!rowTokens.size || !lfmTokens.size) return false;
+        const [small, large] = rowTokens.size <= lfmTokens.size
+            ? [rowTokens, lfmTokens]
+            : [lfmTokens, rowTokens];
+        let intersection = 0;
+        for (const token of small) if (large.has(token)) intersection++;
+        if (intersection === small.size) return true;
+        return intersection >= 2;
+    }
+
+    function lastfmMatches(rows, items) {
+        const index = new Map();
+        for (const item of items) {
+            const title = lastfmTitleKey(item.title);
+            const artistTokens = lastfmTokens(item.artist);
+            if (!title || !artistTokens.size) continue;
+            if (!index.has(title)) index.set(title, []);
+            index.get(title).push({ artistTokens, loved: !!item.loved });
+        }
+        const matched = [];
+        for (const row of rows) {
+            const candidates = index.get(lastfmTitleKey(row.data.title));
+            if (!candidates?.length) continue;
+            const rowTokens = lastfmTokens(row.data.artist);
+            if (!rowTokens.size) continue;
+            const hits = candidates.filter((candidate) => lastfmArtistMatches(rowTokens, candidate.artistTokens));
+            if (hits.length) matched.push({ row, loved: hits.some((hit) => hit.loved) });
+        }
+        return matched;
+    }
+
+    function applyLastfmMatches(matched) {
+        let heard = 0;
+        let favorites = 0;
+        for (const { row, loved } of matched) {
+            if (!state.marks.heard.has(row.key)) {
+                state.marks.heard.add(row.key);
+                heard++;
+            }
+            if (loved && !state.marks.fav.has(row.key)) {
+                state.marks.fav.add(row.key);
+                favorites++;
+            }
+        }
+        if (heard || favorites) saveMarks();
+        for (const { row } of matched) syncRow(row);
+        applyFilters();
+        return { total: matched.length, heard, favorites };
+    }
+
+    async function lastfmFetch(options, progress) {
+        const username = state.lastfm.username.trim();
+        const type = chartType();
+        const tasks = [];
+        if (type === 'album') {
+            tasks.push({
+                method: 'user.getTopAlbums', label: '热门专辑',
+                params: { user: username, period: 'overall' }, maxPages: 5, loved: false,
+            });
+        } else {
+            if (options.topTracks) {
+                tasks.push({
+                    method: 'user.getTopTracks', label: '热门歌曲',
+                    params: { user: username, period: 'overall' }, maxPages: 5, loved: false,
+                });
+            }
+            if (options.recentTracks) {
+                tasks.push({
+                    method: 'user.getRecentTracks', label: '最近播放',
+                    params: { user: username }, maxPages: 2, loved: false,
+                });
+            }
+            if (options.lovedTracks) {
+                tasks.push({
+                    method: 'user.getLovedTracks', label: '喜欢的歌曲',
+                    params: { user: username }, maxPages: 5, loved: true,
+                });
+            }
+        }
+        if (!tasks.length) throw new Error('请至少选择一项要导入的内容。');
+        const items = [];
+        for (const task of tasks) {
+            progress(`正在读取 Last.fm：${task.label}…`);
+            const raw = await lastfmPages(task.method, task.params, {
+                maxPages: task.maxPages,
+                onProgress: (page, totalPages) => {
+                    const known = Number.parseInt(totalPages, 10) || 1;
+                    progress(`正在读取 ${task.label}：第 ${page} / ${Math.min(known, task.maxPages)} 页…`);
+                },
+            });
+            for (const item of raw) {
+                if (task.method === 'user.getRecentTracks' && String(item?.['@attr']?.nowplaying) === 'true') continue;
+                const title = plainText(item?.name || item?.title);
+                const artist = lastfmArtistName(item);
+                if (!title || !artist) continue;
+                items.push({ title, artist, loved: task.loved });
+            }
+            progress(`已读取 ${task.label} ${raw.length} 条。`);
+            await wait(250);
+        }
+        return items;
+    }
+
+    function showLastfm() {
+        openModal('Last.fm 导入', (body) => {
+            const type = chartType();
+            if (!type) {
+                body.append(element('p', '当前页面不是 RYM 的歌曲榜或专辑榜，暂不支持 Last.fm 导入。', 'rymtk-muted'));
+                return;
+            }
+            body.append(element('p', 'Last.fm 没有公开的「已听专辑」写入接口，所以这里做的是单向导入：读取你 Last.fm 里的热门/最近/喜欢的条目，自动把当前榜单中匹配到的条目标记为已听；喜欢的歌曲同时标为收藏。只做加法，不会取消已有标记。'));
+
+            const form = element('div', '', 'rymtk-form-row');
+            const userLabel = element('label');
+            userLabel.append(element('span', 'Last.fm 用户名'));
+            const username = element('input');
+            username.type = 'text';
+            username.autocomplete = 'off';
+            username.placeholder = '例如 rj';
+            username.value = state.lastfm.username;
+            userLabel.append(username);
+
+            const keyLabel = element('label', '', 'rymtk-wide');
+            keyLabel.append(element('span', 'API Key（只读）'));
+            const apiKey = element('input');
+            apiKey.type = 'text';
+            apiKey.autocomplete = 'off';
+            apiKey.spellcheck = false;
+            apiKey.placeholder = '在 last.fm/api/account/create 免费申请';
+            apiKey.value = state.lastfm.apiKey;
+            keyLabel.append(apiKey);
+            form.append(userLabel, keyLabel);
+            body.append(form);
+
+            const keyHelp = element('p', '', 'rymtk-muted');
+            keyHelp.append('API Key 免费申请：', linkElement('last.fm/api/account/create', LASTFM_CREATE_URL), '。Key 只保存在本机，仅用于读取公开的 Last.fm 数据。');
+            body.append(keyHelp);
+
+            let topTracks = null;
+            let recentTracks = null;
+            let lovedTracks = null;
+            if (type === 'song') {
+                const options = element('div', '', 'rymtk-check-row');
+                const option = (label, checked) => {
+                    const wrapper = element('label');
+                    const input = element('input');
+                    input.type = 'checkbox';
+                    input.checked = checked;
+                    wrapper.append(input, element('span', label));
+                    options.append(wrapper);
+                    return input;
+                };
+                topTracks = option('热门歌曲（Overall，最多 1000 首）', true);
+                recentTracks = option('最近播放（最多 400 首）', false);
+                lovedTracks = option('喜欢的歌曲（同时标记收藏）', true);
+                body.append(options);
+            } else {
+                body.append(element('p', '专辑榜会读取 Last.fm 的 Overall 热门专辑（最多 1000 张），按专辑名和歌手匹配。', 'rymtk-muted'));
+            }
+
+            const progress = element('p', '', 'rymtk-status');
+            const result = element('div', '', 'rymtk-lastfm-log');
+            result.hidden = true;
+            const tools = element('div', '', 'rymtk-tools');
+            const sync = button('开始导入', async () => {
+                const user = username.value.trim();
+                const key = apiKey.value.trim();
+                if (!user || !key) {
+                    progress.textContent = '请先填写 Last.fm 用户名和 API Key。';
+                    return;
+                }
+                if (type === 'song' && !topTracks.checked && !recentTracks.checked && !lovedTracks.checked) {
+                    progress.textContent = '请至少选择一项要导入的内容。';
+                    return;
+                }
+                state.lastfm = { username: user, apiKey: key };
+                saveLastfm();
+                sync.disabled = true;
+                sync.textContent = '读取中…';
+                result.hidden = true;
+                try {
+                    const items = await lastfmFetch({
+                        topTracks: topTracks?.checked,
+                        recentTracks: recentTracks?.checked,
+                        lovedTracks: lovedTracks?.checked,
+                    }, (text) => { progress.textContent = text; });
+                    progress.textContent = `已读取 ${items.length} 条，正在匹配当前榜单…`;
+                    const matched = lastfmMatches(state.rows, items);
+                    const applied = applyLastfmMatches(matched);
+                    const lines = [
+                        `Last.fm 读取：${items.length} 条`,
+                        `匹配当前榜单：${applied.total} 条`,
+                        `新增已听：${applied.heard} 条`,
+                        `新增收藏：${applied.favorites} 条`,
+                    ];
+                    if (matched.length) {
+                        lines.push('', '匹配到的条目：', ...matched.slice(0, 20).map(({ row }) => `· ${row.data.artist} – ${row.data.title}`));
+                        if (matched.length > 20) lines.push(`… 另有 ${matched.length - 20} 条`);
+                    }
+                    result.textContent = lines.join('\n');
+                    result.hidden = false;
+                    progress.textContent = '导入完成。';
+                    flash(`Last.fm 导入完成：新增已听 ${applied.heard}，收藏 ${applied.favorites}。`);
+                } catch (error) {
+                    progress.textContent = error instanceof TypeError
+                        ? '无法连接 Last.fm，请检查网络后重试。'
+                        : (error.message || '导入失败。');
+                } finally {
+                    sync.disabled = false;
+                    sync.textContent = '开始导入';
+                }
+            }, 'rymtk-primary');
+            const clear = button('清除凭据', () => {
+                state.lastfm = { username: '', apiKey: '' };
+                saveLastfm();
+                username.value = '';
+                apiKey.value = '';
+                result.hidden = true;
+                progress.textContent = '已清除本机保存的用户名和 API Key。';
+            });
+            tools.append(sync, clear, linkElement('申请 API Key', LASTFM_CREATE_URL, 'rymtk-button'));
+            body.append(tools, progress, result);
+        });
+    }
+
+    // #endregion
+    // #region 样式
+
+    function addStyle() {
+        if (document.getElementById('rymtk-style')) return;
+        const style = element('style');
+        style.id = 'rymtk-style';
+        style.textContent = `
+            .rymtk-ui {color-scheme:dark;color:#e8eef8;background:#131b27;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+                text-align:left;letter-spacing:normal;text-transform:none;box-sizing:border-box}
+            .rymtk-ui *,.rymtk-ui *::before,.rymtk-ui *::after {box-sizing:border-box}
+            .rymtk-ui[hidden],.rymtk-ui [hidden],.rymtk-actions [hidden] {display:none!important}
+            .rymtk-ui svg {display:block}
+            .rymtk-ui button,.rymtk-ui .rymtk-button {display:inline-flex;align-items:center;justify-content:center;min-height:30px;
+                padding:4px 9px;border:1px solid #3d5273;border-radius:8px;background:#1b2738;color:#dfe8f5;
+                font:12px/1.3 inherit;text-decoration:none;cursor:pointer;white-space:nowrap;appearance:none;-webkit-appearance:none}
+            .rymtk-ui button:hover,.rymtk-ui .rymtk-button:hover {background:#24344b;border-color:#55719b}
+            .rymtk-ui button:disabled {opacity:.5;cursor:default}
+            .rymtk-ui button.rymtk-primary {border-color:#5f8dff;background:#2c4a86;color:#fff}
+            .rymtk-ui button.rymtk-danger {border-color:#a24b4b;background:#432020;color:#ffb4b4}
+            .rymtk-ui.rymtk-eye {position:fixed;z-index:2147483602;display:grid;place-items:center;width:46px;height:46px;min-height:0;
+                padding:0;border:0;border-radius:50%;background:linear-gradient(135deg,#3d6ef5,#8a4df0);color:#fff;
+                cursor:grab;touch-action:none;user-select:none;box-shadow:0 6px 24px #3d6ef566,0 2px 8px #0008;
+                transition:box-shadow .2s,transform .2s}
+            .rymtk-ui.rymtk-eye:hover {transform:translateY(-1px);box-shadow:0 8px 28px #3d6ef599}
+            .rymtk-ui.rymtk-eye:active {cursor:grabbing}
+            .rymtk-ui.rymtk-eye[aria-expanded="true"] {background:linear-gradient(135deg,#e8a13c,#e05d5d);box-shadow:0 6px 24px #e05d5d55}
+            .rymtk-ui.rymtk-eye svg {width:22px;height:22px;pointer-events:none}
+            .rymtk-panel {position:fixed;z-index:2147483601;width:336px;max-height:calc(100vh - 16px);overflow:auto;
+                overscroll-behavior:contain;padding:10px;border:1px solid #3d5273;border-radius:14px;background:#131b27;
+                box-shadow:0 18px 60px #000a}
+            .rymtk-panel[hidden] {display:none!important}
+            .rymtk-head {display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 2px 8px;
+                position:static!important;inset:auto!important;width:auto!important}
+            .rymtk-head strong {font-size:14px;font-weight:650}
+            .rymtk-count {color:#8fa4c0;font-size:11px;white-space:nowrap}
+            .rymtk-search {width:100%;height:34px;margin:0 0 8px;padding:0 10px;border:1px solid #3d5273;border-radius:8px;
+                background:#0d1520;color:#e8eef8;font:13px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-search:focus {border-color:#6f9bff;box-shadow:0 0 0 2px #3d6ef533}
+            .rymtk-search::-webkit-search-cancel-button {filter:invert(.7)}
+            .rymtk-filter-grid {display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+            .rymtk-field {display:grid;gap:3px;min-width:0;color:#9fb3cc;font-size:11px}
+            .rymtk-field-wide {grid-column:1/-1}
+            .rymtk-field input,.rymtk-field select {width:100%;height:30px;padding:0 7px;border:1px solid #33455f;border-radius:7px;
+                background:#0d1520;color:#e8eef8;font:12px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-field input:focus,.rymtk-field select:focus {border-color:#6f9bff}
+            .rymtk-range {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:5px}
+            .rymtk-range i {color:#6f83a0;font-style:normal;font-size:11px}
+            .rymtk-flags {display:flex;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px;color:#c8d6e8;font-size:12px}
+            .rymtk-flags label {display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+            .rymtk-flags input {width:15px;height:15px;margin:0;accent-color:#6f9bff}
+            .rymtk-sort-row {display:flex;align-items:center;gap:6px;margin-bottom:8px}
+            .rymtk-sort-row label {display:flex;align-items:center;gap:5px;color:#9fb3cc;font-size:12px}
+            .rymtk-sort-row select {height:30px;padding:0 6px;border:1px solid #33455f;border-radius:7px;background:#0d1520;
+                color:#e8eef8;font:12px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-sort-row .rymtk-reset {min-height:28px;padding:3px 7px;font-size:11px;margin-left:auto}
+            .rymtk-list-row {display:flex;align-items:center;gap:6px;margin:-2px 0 8px}
+            .rymtk-list-row label {display:flex;align-items:center;gap:5px;color:#9fb3cc;font-size:12px;width:100%}
+            .rymtk-list-row select {flex:1;height:30px;padding:0 6px;border:1px solid #33455f;border-radius:7px;background:#0d1520;
+                color:#e8eef8;font:12px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-ui a {color:#9fc1ff}
+            .rymtk-tools {display:flex;flex-wrap:wrap;gap:5px;padding-top:8px;border-top:1px solid #283850}
+            .rymtk-status {min-height:17px;margin:8px 2px 0;color:#9fb3cc;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
+            .rymtk-muted {color:#8fa4c0}
+            .rymtk-cover-stack {display:inline-flex;flex-direction:column;align-items:center;max-inline-size:100%}
+            .rymtk-cover-score {display:block;margin-block-start:3px;text-align:center;font:11px/1.25 system-ui,sans-serif;
+                font-variant-numeric:tabular-nums}
+            .rymtk-cover-score > span {display:block}
+            .rymtk-cover-average {font-weight:650}
+            .page_charts_section_charts_item_info,.page_charts_section_charts_item_title,
+            .page_charts_section_charts_item_credited_links_primary,.disco_info,.page_artist_songs_song_info {min-inline-size:0}
+            .page_charts_section_charts_item_title {inline-size:100%}
+            /* 防止单行文字参与榜单列的固有宽度计算，把手机页面撑宽。 */
+            .rymtk-name-line {display:block;flex:1 1 auto;contain:inline-size;min-inline-size:0;max-inline-size:100%;
+                align-self:stretch;justify-self:stretch;overflow:hidden;white-space:nowrap}
+            .rymtk-name-text {display:inline-block;flex:none;inline-size:max-content;max-inline-size:none;white-space:nowrap}
+            .rymtk-name-scroll > .rymtk-name-text {animation:rymtk-name-scroll var(--rymtk-scroll-duration) linear var(--rymtk-scroll-delay) infinite}
+            @keyframes rymtk-name-scroll {
+                from {transform:translateX(-100%)}
+                to {transform:translateX(var(--rymtk-scroll-end))}
+            }
+            @media (prefers-reduced-motion:reduce) {
+                .rymtk-name-scroll > .rymtk-name-text {animation:none}
+            }
+            .rymtk-actions {display:inline-flex;align-items:center;gap:2px;margin-inline-start:7px;vertical-align:middle;white-space:nowrap}
+            .rymtk-actions button {display:inline-grid;place-items:center;width:23px;height:23px;margin:0;padding:0;
+                border:1px solid #3a4c66;border-radius:6px;background:#1a2534;color:#9fb3cc;font:12px/1 system-ui,sans-serif;
+                cursor:pointer;vertical-align:middle;appearance:none;-webkit-appearance:none;box-shadow:none}
+            .rymtk-actions button:hover {color:#fff;border-color:#5c7aa6;background:#25374f}
+            .rymtk-actions button.on {color:#ffd166;border-color:#7a5f22;background:#3a2f14}
+            .rymtk-actions button.rymtk-heard.on {color:#7ee2a8;border-color:#2f6b4b;background:#153225}
+            .rymtk-actions button.rymtk-hide.on {color:#ff9a9a;border-color:#803b3b;background:#3a1c1c}
+            .rymtk-actions .rymtk-delta {display:inline-flex;align-items:center;height:20px;padding:0 5px;border-radius:9px;
+                background:#24344a;color:#9fb3cc;font:10px/1 system-ui,sans-serif}
+            .rymtk-actions .rymtk-delta.up {color:#7ee2a8;background:#173225}
+            .rymtk-actions .rymtk-delta.down {color:#ff9a9a;background:#3a1c1c}
+            .rymtk-actions .rymtk-delta.new {color:#ffd166;background:#3a2f14}
+            .rymtk-actions .rymtk-delta.same {opacity:.65}
+            .rymtk-off {display:none!important}
+            .rymtk-marked-heard:not(.rymtk-marked-fav) .page_charts_section_charts_item_title {opacity:.72}
+            .rymtk-marked-hidden {opacity:.55}
+            .rymtk-focus {box-shadow:inset 0 0 0 2px #6f9bff!important;background:#6f9bff14!important;border-radius:6px}
+            body.rymtk-compact .page_charts_section_charts_item {padding-top:2px!important;padding-bottom:2px!important}
+            /* RYM 手机紧凑视图默认把流派整块折叠起来；这里强制保留，避免榜单只剩日期。 */
+            body.setting_view_mode_mobile__compact .page_charts_section_charts_item_genres_descriptors_rating_frame {display:block!important}
+            body.rymtk-noads .rymtk-ad-hidden,
+            body.rymtk-noads .page_creative_frame,
+            body.rymtk-noads [id^="frame-div-gpt-ad-"],
+            body.rymtk-noads [id^="div-gpt-ad"],
+            body.rymtk-noads [id^="google_ads_iframe"],
+            body.rymtk-noads ins.adsbygoogle,
+            body.rymtk-noads [data-google-query-id],
+            body.rymtk-noads section[id*="_ad_"],
+            body.rymtk-noads #page_charts_section_ad_top,
+            body.rymtk-noads #page_charts_section_ad_bottom,
+            body.rymtk-noads #page_charts_section_ad_side {display:none!important}
+            .rymtk-quick-row {display:flex;gap:6px;margin:-2px 0 8px}
+            .rymtk-quick-row .rymtk-quick {flex:1;min-height:32px}
+            .rymtk-facet-controls {display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}
+            .rymtk-facet-list {display:grid;gap:4px}
+            .rymtk-ui .rymtk-facet-item {display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+                min-height:0;padding:8px 10px;border:1px solid #2b3d55;border-radius:8px;background:#182335;color:#e8eef8;
+                font:12px/1.35 inherit;text-align:left;white-space:normal}
+            .rymtk-ui .rymtk-facet-item:hover {background:#22314a;border-color:#55719b}
+            .rymtk-facet-name {overflow-wrap:anywhere}
+            .rymtk-facet-count {flex:none;color:#9fb3cc;font-variant-numeric:tabular-nums}
+            .rymtk-backdrop {position:fixed;inset:0;z-index:2147483606;display:grid;place-items:center;padding:16px;
+                background:#0009;backdrop-filter:blur(2px)}
+            .rymtk-modal {width:min(720px,100%);max-height:min(84vh,780px);overflow:auto;overscroll-behavior:contain;
+                padding:16px;border:1px solid #405679;border-radius:14px;background:#131b27;box-shadow:0 24px 80px #000b}
+            .rymtk-modal-head {display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;
+                position:static!important;inset:auto!important;width:auto!important}
+            .rymtk-modal-head h2 {margin:0;font-size:16px;font-weight:650;color:#e8eef8!important}
+            .rymtk-modal-body h3 {margin:16px 0 6px;font-size:13px;font-weight:600;color:#c8d6e8!important}
+            .rymtk-modal-body p {margin:6px 0}
+            .rymtk-modal-body ul {margin:6px 0;padding-left:20px}
+            .rymtk-modal-body li {margin:3px 0}
+            .rymtk-stat-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
+            .rymtk-stat {padding:8px 10px;border:1px solid #2b3d55;border-radius:9px;background:#182335}
+            .rymtk-stat span {display:block;color:#8fa4c0;font-size:11px}
+            .rymtk-stat b {display:block;margin-top:2px;font-size:17px;font-weight:650}
+            .rymtk-bar-row {display:grid;grid-template-columns:minmax(72px,36%) minmax(0,1fr) 52px;align-items:center;gap:8px;margin:4px 0;font-size:12px}
+            .rymtk-bar-label {color:#a9bcd4;white-space:normal;overflow-wrap:anywhere;line-height:1.3}
+            .rymtk-ui button.rymtk-bar-row {display:grid;width:100%;min-height:0;padding:4px;border:0;border-radius:6px;
+                background:transparent;text-align:left;white-space:normal}
+            .rymtk-ui button.rymtk-bar-row:hover {background:#1b2738}
+            .rymtk-ui button.rymtk-bar-row:active {background:#22314a}
+            .rymtk-bar-track {height:10px;overflow:hidden;border-radius:6px;background:#1d2a3d}
+            .rymtk-bar-fill {display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#3d6ef5,#8a4df0)}
+            .rymtk-bar-value {color:#c8d6e8;text-align:right;font-variant-numeric:tabular-nums}
+            .rymtk-form-row {display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;margin-bottom:10px}
+            .rymtk-form-row label {display:grid;gap:4px;color:#9fb3cc;font-size:11px}
+            .rymtk-form-row select {height:32px;padding:0 8px;border:1px solid #33455f;border-radius:7px;background:#0d1520;
+                color:#e8eef8;font:12px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-form-row input {width:100%;height:32px;min-width:180px;padding:0 8px;border:1px solid #33455f;border-radius:7px;
+                background:#0d1520;color:#e8eef8;font:12px/1.4 inherit;outline:none;appearance:none;-webkit-appearance:none}
+            .rymtk-form-row input:focus {border-color:#6f9bff}
+            .rymtk-form-row label.rymtk-wide {flex:1 1 260px}
+            .rymtk-check-row {display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0;color:#c8d6e8;font-size:12px}
+            .rymtk-check-row label {display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+            .rymtk-check-row input {width:15px;height:15px;margin:0;accent-color:#6f9bff}
+            .rymtk-lastfm-log {margin-top:8px;padding:8px;max-height:220px;overflow:auto;border:1px solid #2b3d55;border-radius:8px;
+                background:#0d1520;color:#b9c9dd;font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap}
+            .rymtk-lastfm-log[hidden] {display:none!important}
+            .rymtk-export-preview {margin:8px 0 0;padding:8px;max-height:190px;max-width:100%;overflow:auto;border:1px solid #2b3d55;
+                border-radius:8px;background:#0d1520;color:#b9c9dd;font:11px/1.5 ui-monospace,monospace;white-space:pre}
+            .rymtk-menu {position:fixed;z-index:2147483605;display:grid;gap:1px;min-width:210px;max-height:70vh;overflow:auto;
+                padding:5px;border:1px solid #45597a;border-radius:10px;background:#131b27;box-shadow:0 14px 44px #000a}
+            .rymtk-menu-backdrop {position:fixed;inset:0;z-index:2147483604;background:transparent}
+            .rymtk-menu-label {max-width:280px;padding:3px 8px;color:#8fa4c0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .rymtk-menu a,.rymtk-menu button {display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:5px 8px;
+                border:0;border-radius:6px;background:transparent;color:#e8eef8;font:12px/1.3 inherit;text-align:left;
+                text-decoration:none;cursor:pointer;white-space:nowrap}
+            .rymtk-menu a:hover,.rymtk-menu button:hover {background:#22314a}
+            .rymtk-menu hr {width:100%;margin:4px 0;border:0;border-top:1px solid #2b3d55}
+            .rymtk-keys {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;margin:8px 0;font-size:12px}
+            .rymtk-keys dt {color:#c8d6e8}
+            .rymtk-keys dd {margin:0;color:#9fb3cc}
+            .rymtk-ui kbd {padding:1px 5px;border:1px solid #3d5273;border-bottom-width:2px;border-radius:5px;background:#1b2738;
+                color:#dfe8f5;font:11px/1.5 ui-monospace,monospace}
+            @media (max-width:640px) {
+                .rymtk-panel {left:8px!important;right:8px!important;top:auto!important;
+                    bottom:calc(8px + env(safe-area-inset-bottom))!important;width:auto!important;max-height:64vh!important}
+                .rymtk-ui.rymtk-eye {width:44px;height:44px}
+                .rymtk-actions button {width:28px;height:28px}
+                .page_charts_section_charts_item_title:has(.rymtk-name-line) {display:block}
+                .page_charts_section_charts_item_title .rymtk-actions {margin:3px 0 0}
+                .rymtk-chart-actions-inline .page_charts_section_charts_item_title:has(.rymtk-name-line) {
+                    display:block;position:relative;box-sizing:border-box;padding-inline-end:4ch
+                }
+                .rymtk-chart-actions-inline .page_charts_section_charts_item_title .rymtk-name-line {inline-size:100%}
+                .rymtk-chart-actions-inline .page_charts_section_charts_item_title::after,
+                .rymtk-chart-actions-inline .page_charts_section_charts_item_title :is(.page_charts_section_charts_item_rank,.page_charts_section_charts_item_number) {
+                    position:absolute;inset-block-start:0;inset-inline-end:0;margin:0;padding:0;text-align:end;white-space:nowrap
+                }
+                .rymtk-artist-action-row {display:flex;align-items:center;gap:4px;inline-size:100%;min-inline-size:0}
+                .rymtk-artist-action-row .rymtk-name-line {align-self:auto}
+                .rymtk-artist-action-row .rymtk-actions {flex:none;margin:0}
+                .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
+            }
+        `;
+        (document.head || document.documentElement).append(style);
+    }
+
+    // #endregion
+    // #region 悬浮球与面板
+
+    function bindDrag(eye, panel) {
+        const margin = 8;
+        const gap = 8;
+        let position = getJSON(POSITION_KEY, null);
+        if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) position = { x: 1, y: 0.12 };
+        let drag = null;
+        let frame = 0;
+        let suppressClick = false;
+        const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
+
+        function eyeSize() {
+            return { width: eye.offsetWidth || 46, height: eye.offsetHeight || 46 };
+        }
+
+        function moveEye(left, top) {
+            const { width, height } = eyeSize();
+            const x = clamp(left, margin, innerWidth - width - margin);
+            const y = clamp(top, margin, innerHeight - height - margin);
+            eye.style.left = `${x}px`;
+            eye.style.top = `${y}px`;
+            eye.style.right = 'auto';
+            return { x, y };
+        }
+
+        function placePanel() {
+            if (panel.hidden) return;
+            if (innerWidth <= 640) {
+                panel.style.left = '';
+                panel.style.top = '';
+                panel.style.maxHeight = '';
+                return;
+            }
+            const rect = eye.getBoundingClientRect();
+            const panelWidth = panel.offsetWidth;
+            const panelHeight = panel.scrollHeight;
+            if (!panelWidth) return;
+            const left = clamp(rect.right - panelWidth, margin, innerWidth - panelWidth - margin);
+            const below = rect.bottom + gap;
+            const spaceBelow = innerHeight - margin - below;
+            const spaceAbove = rect.top - gap - margin;
+            let top;
+            let maxHeight;
+            if (panelHeight <= spaceBelow || spaceBelow >= spaceAbove) {
+                top = below;
+                maxHeight = spaceBelow;
+            } else {
+                maxHeight = spaceAbove;
+                top = rect.top - gap - Math.min(panelHeight, maxHeight);
+            }
+            panel.style.left = `${left}px`;
+            panel.style.top = `${Math.max(margin, top)}px`;
+            panel.style.maxHeight = `${Math.max(180, maxHeight)}px`;
+        }
+
+        function sync() {
+            const { width, height } = eyeSize();
+            moveEye(position.x * Math.max(0, innerWidth - width), position.y * Math.max(0, innerHeight - height));
+            placePanel();
+        }
+
+        eye.addEventListener('pointerdown', (event) => {
+            if (!event.isPrimary || event.button !== 0) return;
+            suppressClick = false;
+            const rect = eye.getBoundingClientRect();
+            drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY, left: rect.left, top: rect.top, moved: false };
+            eye.setPointerCapture(event.pointerId);
+        });
+        eye.addEventListener('pointermove', (event) => {
+            if (drag?.id !== event.pointerId) return;
+            const dx = event.clientX - drag.startX;
+            const dy = event.clientY - drag.startY;
+            if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+            drag.moved = true;
+            drag.x = drag.left + dx;
+            drag.y = drag.top + dy;
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                if (drag?.moved) {
+                    moveEye(drag.x, drag.y);
+                    placePanel();
+                }
+            });
+        });
+        function end(event) {
+            if (drag?.id !== event.pointerId) return;
+            if (frame) cancelAnimationFrame(frame);
+            frame = 0;
+            if (drag.moved) {
+                const left = event.type === 'pointerup' ? drag.left + event.clientX - drag.startX : eye.offsetLeft;
+                const top = event.type === 'pointerup' ? drag.top + event.clientY - drag.startY : eye.offsetTop;
+                const { x, y } = moveEye(left, top);
+                const { width, height } = eyeSize();
+                position = {
+                    x: x / Math.max(1, innerWidth - width),
+                    y: y / Math.max(1, innerHeight - height),
+                };
+                setJSON(POSITION_KEY, position);
+                suppressClick = true;
+            }
+            drag = null;
+            placePanel();
+        }
+        eye.addEventListener('pointerup', end);
+        eye.addEventListener('pointercancel', end);
+        eye.addEventListener('lostpointercapture', end);
+        eye.addEventListener('click', (event) => {
+            if (!suppressClick || event.detail === 0) return;
+            suppressClick = false;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, true);
+        window.addEventListener('resize', sync, { passive: true });
+        sync();
+        return sync;
+    }
+
+    function setPanelOpen(open, options = {}) {
+        if (!ui) return;
+        ui.panel.hidden = !open;
+        ui.eye.setAttribute('aria-expanded', String(open));
+        ui.eye.title = open ? '收起榜单工具包' : '打开榜单工具包';
+        ui.eye.setAttribute('aria-label', ui.eye.title);
+        if (options.persist !== false) setJSON(OPEN_KEY, open);
+        if (open) requestAnimationFrame(() => ui?.place());
+        else closeMenus();
+    }
+
+    function numberInput(placeholder, { min, max, step } = {}) {
+        const input = element('input');
+        input.type = 'number';
+        input.placeholder = placeholder;
+        input.inputMode = 'numeric';
+        if (min !== undefined) input.min = String(min);
+        if (max !== undefined) input.max = String(max);
+        if (step !== undefined) input.step = String(step);
+        return input;
+    }
+
+    function field(labelText, input, wide = false) {
+        const label = element('label', '', `rymtk-field${wide ? ' rymtk-field-wide' : ''}`);
+        label.append(element('span', labelText), input);
+        return label;
+    }
+
+    function mountUI() {
+        state.settings = loadSettings();
+
+        const eye = button('', () => setPanelOpen(ui?.panel.hidden ?? true), 'rymtk-ui rymtk-eye');
+        eye.innerHTML = EYE_ICON;
+        eye.id = 'rymtk-eye';
+        eye.setAttribute('aria-controls', 'rymtk-panel');
+        eye.setAttribute('aria-expanded', 'false');
+
+        const panel = element('aside', '', 'rymtk-ui rymtk-panel');
+        panel.id = 'rymtk-panel';
+        panel.setAttribute('aria-label', 'RYM 榜单工具包');
+        panel.hidden = true;
+
+        const head = element('div', '', 'rymtk-head');
+        const count = element('span', '', 'rymtk-count');
+        head.append(element('strong', 'RYM 榜单工具包'), count);
+
+        const search = element('input', '', 'rymtk-search');
+        search.type = 'search';
+        search.placeholder = '搜索歌名 / 歌手 / 流派（/）';
+        search.setAttribute('aria-label', '搜索榜单');
+
+        const listRow = element('div', '', 'rymtk-list-row');
+        const listSelect = element('select');
+        listSelect.setAttribute('aria-label', '选择列表');
+        const listLabel = element('label');
+        listLabel.append(element('span', '当前列表'), listSelect);
+        listSelect.title = '选择工具包要筛选、排序和统计的页面内列表';
+        listRow.append(listLabel);
+        listRow.hidden = true;
+
+        const yearFrom = numberInput('不限', { min: 1900, max: 2100, step: 1 });
+        yearFrom.setAttribute('aria-label', '起始年份');
+        const yearTo = numberInput('不限', { min: 1900, max: 2100, step: 1 });
+        yearTo.setAttribute('aria-label', '结束年份');
+        const range = element('span', '', 'rymtk-range');
+        range.append(yearFrom, element('i', '–'), yearTo);
+
+        const ratingMin = numberInput('0', { min: 0, max: 5, step: 0.05 });
+        ratingMin.setAttribute('aria-label', '最低评分');
+        const ratingsMin = numberInput('0', { min: 0, step: 10 });
+        ratingsMin.setAttribute('aria-label', '最少评分人数');
+
+        const grid = element('div', '', 'rymtk-filter-grid');
+        grid.append(field('年份', range, true), field('评分 ≥', ratingMin), field('评分数 ≥', ratingsMin));
+        const marqueeInput = numberInput('', { min: 0, max: 120, step: 1 });
+        marqueeInput.value = String(marqueeSpeed);
+        grid.append(field('跑马灯速度（像素/秒，0 关闭）', marqueeInput, true));
+        marqueeInput.addEventListener('input', () => {
+            if (marqueeInput.value === '' || !marqueeInput.validity.valid) return;
+            marqueeSpeed = marqueeInput.valueAsNumber;
+            setJSON(MARQUEE_SPEED_KEY, marqueeSpeed);
+            for (const name of nameLines.keys()) updateMarquee(name);
+        });
+        marqueeInput.addEventListener('change', () => { marqueeInput.value = String(marqueeSpeed); });
+
+        const favOnly = element('input');
+        favOnly.type = 'checkbox';
+        const hideHeard = element('input');
+        hideHeard.type = 'checkbox';
+        const showHidden = element('input');
+        showHidden.type = 'checkbox';
+        const compact = element('input');
+        compact.type = 'checkbox';
+        const noAds = element('input');
+        noAds.type = 'checkbox';
+        const flags = element('div', '', 'rymtk-flags');
+        for (const [input, label] of [[favOnly, '仅收藏'], [hideHeard, '隐藏已听'], [showHidden, '显示已隐藏'], [compact, '紧凑间距'], [noAds, '去广告']]) {
+            const wrapper = element('label');
+            wrapper.append(input, element('span', label));
+            flags.append(wrapper);
+        }
+
+        const quickRow = element('div', '', 'rymtk-quick-row');
+        const artistButton = button('歌手', () => showFacet('artist'), 'rymtk-quick');
+        const genreButton = button('流派', () => showFacet('genre'), 'rymtk-quick');
+        quickRow.append(artistButton, genreButton);
+
+        const sort = element('select');
+        sort.setAttribute('aria-label', '排序方式');
+        for (const [value, label] of [
+            ['rank', '榜单顺序'], ['rating', '评分从高到低'], ['ratings', '评分人数从多到少'],
+            ['newest', '年份新 → 旧'], ['oldest', '年份旧 → 新'], ['artist', '歌手 A → Z'], ['title', '歌名 A → Z'],
+        ]) {
+            const option = element('option', label);
+            option.value = value;
+            sort.append(option);
+        }
+        const sortRow = element('div', '', 'rymtk-sort-row');
+        const sortLabel = element('label');
+        sortLabel.append(element('span', '排序'), sort);
+        const reset = button('重置筛选', () => resetFilters(), 'rymtk-reset');
+        sortRow.append(sortLabel, reset);
+
+        const tools = element('div', '', 'rymtk-tools');
+        const stats = button('统计', () => showStats());
+        const exportButton = button('导出', () => showExport());
+        const random = button('随机', () => randomRow());
+        const more = button('加载更多', () => loadMore());
+        const snapshot = button('快照', () => showSnapshot());
+        const lastfm = button('Last.fm', () => showLastfm());
+        const help = button('帮助', () => showHelp());
+        tools.append(stats, exportButton, random, more, snapshot, lastfm, help);
+
+        const status = element('p', '', 'rymtk-status');
+        status.setAttribute('role', 'status');
+
+        panel.append(head, search, listRow, quickRow, grid, flags, sortRow, tools, status);
+        document.body.append(eye, panel);
+
+        const place = bindDrag(eye, panel);
+        ui = {
+            eye, panel, count, search, listRow, listSelect, yearFrom, yearTo, ratingMin, ratingsMin,
+            favOnly, hideHeard, showHidden, compact, noAds, sort, reset, tools,
+            stats, exportButton, random, more, snapshot, help, status, place,
+        };
+
+        search.addEventListener('input', scheduleFilter);
+        [yearFrom, yearTo, ratingMin, ratingsMin].forEach((input) => input.addEventListener('input', scheduleFilter));
+        [favOnly, hideHeard, showHidden, compact].forEach((input) => input.addEventListener('change', () => applyFilters()));
+        noAds.addEventListener('change', () => {
+            applyFilters();
+            if (noAds.checked) cleanupAds();
+        });
+        sort.addEventListener('change', () => {
+            sortRows(sort.value);
+            persistSettings();
+        });
+        listSelect.addEventListener('change', () => switchList(listSelect.value));
+
+        restoreSettings(state.settings);
+        refreshListSelect();
+        updateToolVisibility();
+        setPanelOpen(getJSON(OPEN_KEY, innerWidth > 640), { persist: false });
+        applyFilters();
+        ui.status.textContent = defaultStatus();
+    }
+
+    function refreshListSelect() {
+        if (!ui?.listSelect) return;
+        const lists = state.lists || [];
+        ui.listSelect.innerHTML = '';
+        lists.forEach((list, index) => {
+            const option = element('option', `${list.display || list.label}（${list.count}）`);
+            option.value = String(index);
+            ui.listSelect.append(option);
+        });
+        ui.listRow.hidden = lists.length <= 1;
+        const index = lists.indexOf(activeList);
+        if (index >= 0) ui.listSelect.value = String(index);
+    }
+
+    function updateToolVisibility() {
+        if (!ui) return;
+        const chartMode = activeList?.type === 'charts';
+        ui.more.hidden = !chartMode;
+        ui.snapshot.hidden = !chartMode;
+    }
+
+    function switchList(value) {
+        const list = (state.lists || [])[Number(value)];
+        if (!list || list === activeList) return;
+        for (const row of state.rows) cleanupRow(row);
+        state.rows = [];
+        state.nextUrl = null;
+        activeList = list;
+        updateToolVisibility();
+        scan();
+        flash(`已切换到${list.label}列表。`);
+    }
+
+    function restoreSettings(settings) {
+        ui.search.value = settings.query || '';
+        ui.yearFrom.value = settings.yearFrom || '';
+        ui.yearTo.value = settings.yearTo || '';
+        ui.ratingMin.value = settings.minRating || '';
+        ui.ratingsMin.value = settings.minRatings || '';
+        ui.favOnly.checked = !!settings.favOnly;
+        ui.hideHeard.checked = !!settings.hideHeard;
+        ui.showHidden.checked = !!settings.showHidden;
+        ui.compact.checked = !!settings.compact;
+        ui.noAds.checked = settings.noAds !== false;
+        const sortValue = [...ui.sort.options].some((option) => option.value === settings.sort) ? settings.sort : 'rank';
+        ui.sort.value = sortValue || 'rank';
+    }
+
+    function resetFilters() {
+        ui.search.value = '';
+        ui.yearFrom.value = '';
+        ui.yearTo.value = '';
+        ui.ratingMin.value = '';
+        ui.ratingsMin.value = '';
+        ui.favOnly.checked = false;
+        ui.hideHeard.checked = false;
+        ui.showHidden.checked = false;
+        ui.compact.checked = false;
+        ui.noAds.checked = true;
+        ui.sort.value = 'rank';
+        sortRows('rank');
+        applyFilters();
+        flash('筛选和排序已重置。');
+    }
+
+    // #endregion
+    // #region 筛选、排序与计数
+
+    let filterTimer = 0;
+
+    function scheduleFilter() {
+        clearTimeout(filterTimer);
+        filterTimer = setTimeout(applyFilters, 120);
+    }
+
+    function readSettings() {
+        return {
+            query: ui.search.value,
+            yearFrom: ui.yearFrom.value,
+            yearTo: ui.yearTo.value,
+            minRating: ui.ratingMin.value,
+            minRatings: ui.ratingsMin.value,
+            favOnly: ui.favOnly.checked,
+            hideHeard: ui.hideHeard.checked,
+            showHidden: ui.showHidden.checked,
+            compact: ui.compact.checked,
+            noAds: ui.noAds.checked,
+            sort: ui.sort.value,
+        };
+    }
+
+    function persistSettings() {
+        if (!ui) return;
+        clearTimeout(state.settingsTimer);
+        state.settingsTimer = setTimeout(() => {
+            state.settings = readSettings();
+            setJSON(SETTINGS_PREFIX + state.chartKey, state.settings);
+        }, 250);
+    }
+
+    function searchMatcher(value) {
+        const query = normalize(value).trim();
+        const filter = query.match(/^(评分|年代|歌手|流派):\s*(.+)$/);
+        if (filter) {
+            const [, kind, term] = filter;
+            if (kind === '评分') {
+                const bin = RATING_BINS.find(([label]) => normalize(label) === term);
+                if (bin) return (data) => bin[1](data.rating);
+            }
+            if (kind === '年代' && /^\d{4}s$/.test(term)) {
+                const start = Number.parseInt(term, 10);
+                return (data) => data.year >= start && data.year < start + 10;
+            }
+            if (kind === '歌手') return (data) => artistNames(data).some((name) => normalize(name) === term);
+            if (kind === '流派') return (data) => data.genres.some((name) => normalize(name) === term);
+        }
+        if (!query) return () => true;
+        const tokens = query.split(' ');
+        return (data) => {
+            const haystack = normalize(`${data.title} ${data.artist} ${data.year || ''} ${data.genres.join(' ')}`);
+            return tokens.every((token) => haystack.includes(token));
+        };
+    }
+
+    function matchesRow(row, settings, matchesSearch) {
+        if (settings.favOnly && !state.marks.fav.has(row.key)) return false;
+        if (settings.hideHeard && state.marks.heard.has(row.key)) return false;
+        if (state.marks.hidden.has(row.key) && !settings.showHidden) return false;
+        const data = row.data;
+        const yearFrom = Number.parseInt(settings.yearFrom, 10);
+        const yearTo = Number.parseInt(settings.yearTo, 10);
+        const minRating = Number.parseFloat(settings.minRating);
+        const minRatings = Number.parseInt(String(settings.minRatings).replace(/\D+/g, ''), 10);
+        if (Number.isFinite(yearFrom) && (!data.year || data.year < yearFrom)) return false;
+        if (Number.isFinite(yearTo) && (!data.year || data.year > yearTo)) return false;
+        if (Number.isFinite(minRating) && minRating > 0 && (!data.rating || data.rating < minRating)) return false;
+        if (Number.isFinite(minRatings) && minRatings > 0 && data.ratings < minRatings) return false;
+        return matchesSearch(data);
+    }
+
+    function applyFilters() {
+        if (!ui) return;
+        const settings = readSettings();
+        const matchesSearch = searchMatcher(settings.query);
+        let visible = 0;
+        let hidden = 0;
+        for (const row of state.rows) {
+            const matched = matchesRow(row, settings, matchesSearch);
+            row.el.classList.toggle('rymtk-off', !matched);
+            if (matched) visible++;
+            if (state.marks.hidden.has(row.key) && !settings.showHidden) hidden++;
+        }
+        ui.count.textContent = `显示 ${visible} / ${state.rows.length}${hidden ? ` · 隐藏 ${hidden}` : ''}`;
+        document.body.classList.toggle('rymtk-compact', settings.compact);
+        document.body.classList.toggle('rymtk-noads', settings.noAds !== false);
+        persistSettings();
+    }
+
+    function visibleRows() {
+        return state.rows.filter((row) => !row.el.classList.contains('rymtk-off'));
+    }
+
+    // #region 去广告
+
+    const AD_SELECTORS = [
+        '.page_creative_frame',
+        '[id^="frame-div-gpt-ad-"]',
+        '[id^="div-gpt-ad"]',
+        '[id^="google_ads_iframe"]',
+        'ins.adsbygoogle',
+        '[data-google-query-id]',
+        'section[id*="_ad_"]',
+        '#page_charts_section_ad_top',
+        '#page_charts_section_ad_bottom',
+        '#page_charts_section_ad_side',
+        '#adBanner',
+        '.adBanner',
+        '.adLeaderboard',
+        '.leaderboard_ad',
+        '[class*="adBanner"]',
+        '[class*="adLeaderboard"]',
+    ];
+
+    function hideAdNode(node) {
+        if (!node || node === document.body || node === document.documentElement) return;
+        if (node.closest?.('.rymtk-ui, .rymtk-backdrop, .rymtk-modal, .rymtk-panel, .rymtk-menu')) return;
+        node.classList.add('rymtk-ad-hidden');
+    }
+
+    function cleanupAds() {
+        if (!document.body.classList.contains('rymtk-noads')) return;
+        for (const selector of AD_SELECTORS) {
+            for (const node of document.querySelectorAll(selector)) hideAdNode(node);
+        }
+        // 订阅促销横幅（连同只包着它的空壳父元素一起收起）。
+        const banner = document.getElementById('subscription_black_friday_sale_banner');
+        if (banner) {
+            const wrap = banner.parentElement;
+            const shell = wrap && wrap !== document.body && wrap.children.length <= 2 && wrap.textContent.trim().length < 200 ? wrap : banner;
+            hideAdNode(shell);
+        }
+    }
+
+    let adsTimer = 0;
+
+    function scheduleAdsCleanup() {
+        if (!document.body.classList.contains('rymtk-noads')) return;
+        clearTimeout(adsTimer);
+        adsTimer = setTimeout(cleanupAds, 300);
+    }
+
+    // #endregion
+
+    function sortRows(mode) {
+        if (!ui || !state.rows.length) return;
+        const container = listContainer();
+        if (!container) return;
+        const original = new Map(state.rows.map((row, index) => [row, index]));
+        const rank = (row) => row.data.rank || row.order + 1 || Number.MAX_SAFE_INTEGER;
+        const compare = {
+            rank: (a, b) => rank(a) - rank(b),
+            rating: (a, b) => (b.data.rating || 0) - (a.data.rating || 0) || rank(a) - rank(b),
+            ratings: (a, b) => (b.data.ratings || 0) - (a.data.ratings || 0) || rank(a) - rank(b),
+            newest: (a, b) => (b.data.year || 0) - (a.data.year || 0) || rank(a) - rank(b),
+            oldest: (a, b) => (a.data.year || 9999) - (b.data.year || 9999) || rank(a) - rank(b),
+            artist: (a, b) => a.data.artist.localeCompare(b.data.artist, 'zh-Hans-CN') || rank(a) - rank(b),
+            title: (a, b) => a.data.title.localeCompare(b.data.title, 'zh-Hans-CN') || rank(a) - rank(b),
+        }[mode] || ((a, b) => rank(a) - rank(b));
+        const rows = [...state.rows].sort((a, b) => compare(a, b) || original.get(a) - original.get(b));
+        const changed = rows.some((row, index) => row !== state.rows[index]);
+        if (!changed) return;
+        state.sorting = true;
+        const fragment = document.createDocumentFragment();
+        for (const row of rows) fragment.append(itemWrapper(row.el) || row.el);
+        container.append(fragment);
+        state.rows = rows;
+        state.sorting = false;
+    }
+
+    // #endregion
+    // #region 单条操作与标记
+
+    const coverScores = new WeakMap();
+    const nameLines = new Map();
+    const nameObserver = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
+        for (const { target } of entries) {
+            updateMarquee(nameLines.has(target) ? target : target.parentElement);
+        }
+    }) : null;
+
+    function updateMarquee(name) {
+        const text = nameLines.get(name);
+        if (!text) return;
+        const width = name.clientWidth;
+        const textWidth = text.offsetWidth;
+        const scrolling = marqueeSpeed > 0 && width > 0 && textWidth - width > 1;
+        if (scrolling) {
+            name.style.setProperty('--rymtk-scroll-end', `${width}px`);
+            name.style.setProperty('--rymtk-scroll-duration', `${(textWidth + width) / marqueeSpeed}s`);
+            // 页面刚加载时从行首显示，后续每轮都从左边进入。
+            name.style.setProperty('--rymtk-scroll-delay', `${-textWidth / marqueeSpeed}s`);
+        }
+        name.classList.toggle('rymtk-name-scroll', scrolling);
+    }
+
+    function prepareName(name) {
+        if (!name || !cleanText(name)) return;
+        let text = nameLines.get(name);
+        if (!text || text.parentElement !== name) {
+            if (text) nameObserver?.unobserve(text);
+            text = element('span', '', 'rymtk-name-text');
+            text.append(...name.childNodes);
+            name.append(text);
+            name.classList.add('rymtk-name-line');
+            nameLines.set(name, text);
+            nameObserver?.observe(name);
+            nameObserver?.observe(text);
+        }
+        if (!nameObserver) updateMarquee(name);
+    }
+
+    function syncCoverScore(item, { rating, ratingsLabel }) {
+        const image = coverImage(item);
+        const oldScore = coverScores.get(item);
+        if (!image || (!rating && !ratingsLabel)) {
+            oldScore?.remove();
+            return;
+        }
+        const media = image.closest('picture') || image;
+        const link = media.closest('a');
+        const cover = link && item.contains(link) && !cleanText(link) ? link : media;
+        if (cover.parentElement === item && /^(?:DIV|LI|ARTICLE|SECTION|A)$/.test(item.tagName)) {
+            const stack = element('span', '', 'rymtk-cover-stack');
+            cover.before(stack);
+            stack.append(cover);
+        }
+        const score = oldScore || element('span', '', 'rymtk-cover-score');
+        if (cover.nextElementSibling !== score) cover.after(score);
+        const averageText = rating ? `★ ${rating.toFixed(2)}` : '';
+        const countText = ratingsLabel ? `${ratingsLabel} 人评分` : '';
+        if (score.textContent !== averageText + countText) {
+            score.replaceChildren();
+            if (averageText) score.append(element('span', averageText, 'rymtk-cover-average'));
+            if (countText) score.append(element('span', countText));
+        }
+        coverScores.set(item, score);
+    }
+
+    function syncListPresentation() {
+        for (const [name, text] of nameLines) {
+            if (document.body.contains(name)) continue;
+            nameObserver?.unobserve(name);
+            nameObserver?.unobserve(text);
+            nameLines.delete(name);
+        }
+        const items = new Set(queryList({ selector: ITEM_SELECTOR }));
+        for (const list of state.lists) {
+            if (list.type === 'generic') {
+                for (const item of genericListItems(list.container, list.sample)) items.add(item);
+            }
+        }
+        for (const item of items) {
+            syncCoverScore(item, readItemRatings(item));
+            const title = item.querySelector('.page_charts_section_charts_item_title a[href*="/release/"], .page_charts_section_charts_item_title a[href*="/song/"]')
+                || genericTitleLink(item);
+            const artist = item.querySelector('.page_charts_section_charts_item_credited_links_primary, .component_discography_item_credited_links_primary')
+                || item.querySelector('a[href*="/artist/"]');
+            if (title && !title.querySelector('img')) prepareName(title);
+            if (artist && !title?.contains(artist)) prepareName(artist);
+        }
+    }
+
+    function syncRow(row) {
+        const fav = state.marks.fav.has(row.key);
+        const heard = state.marks.heard.has(row.key);
+        const hidden = state.marks.hidden.has(row.key);
+        row.el.classList.toggle('rymtk-marked-fav', fav);
+        row.el.classList.toggle('rymtk-marked-heard', heard);
+        row.el.classList.toggle('rymtk-marked-hidden', hidden);
+        if (!row.actions) return;
+        row.actions.star.classList.toggle('on', fav);
+        row.actions.star.setAttribute('aria-pressed', String(fav));
+        row.actions.heard.classList.toggle('on', heard);
+        row.actions.heard.setAttribute('aria-pressed', String(heard));
+        row.actions.hide.classList.toggle('on', hidden);
+        row.actions.hide.textContent = hidden ? '↺' : '✕';
+        row.actions.hide.title = hidden ? '取消隐藏（X）' : '隐藏这首歌（X）';
+        row.actions.hide.setAttribute('aria-label', row.actions.hide.title);
+        row.actions.hide.setAttribute('aria-pressed', String(hidden));
+    }
+
+    function buildActions(row) {
+        if (row.actions?.wrap?.isConnected) return;
+        const wrap = element('span', '', 'rymtk-actions');
+        const delta = element('span', '', 'rymtk-delta');
+        delta.hidden = true;
+        const star = button('★', () => toggleMark('fav', row), 'rymtk-star');
+        star.title = '收藏（F）';
+        star.setAttribute('aria-label', '收藏');
+        const heard = button('✓', () => toggleMark('heard', row), 'rymtk-heard');
+        heard.title = '标记听过（V）';
+        heard.setAttribute('aria-label', '标记听过');
+        const play = button('▶', () => togglePlayMenu(row, play), 'rymtk-play');
+        play.title = '试听 / 搜索（P）';
+        play.setAttribute('aria-label', '试听或搜索');
+        play.setAttribute('aria-expanded', 'false');
+        const hide = button('✕', () => toggleMark('hidden', row), 'rymtk-hide');
+        hide.title = '隐藏这首歌（X）';
+        hide.setAttribute('aria-label', '隐藏这首歌');
+        wrap.append(delta, star, heard, play, hide);
+        wrap.addEventListener('click', (event) => event.stopPropagation());
+
+        let host = row.el.querySelector('.page_charts_section_charts_item_title')
+            || row.el.querySelector('.page_charts_section_charts_item_info')
+            || row.el.querySelector('.disco_info')
+            || row.el.querySelector('.page_artist_songs_song_info')
+            || row.el.querySelector('.page_charts_section_charts_item_credited_links_primary')?.parentElement
+            || row.el;
+        if (host.closest('a')) host = row.el;
+        host.append(wrap);
+        row.actions = { wrap, delta, star, heard, play, hide, host, artistLine: null, rankPlacement: null };
+        syncRow(row);
+    }
+
+    function removeArtistActionLine(row) {
+        const actions = row.actions;
+        const line = actions?.artistLine;
+        if (!line) return;
+        line.replaceWith(...line.childNodes);
+        if (actions.rankPlacement) {
+            const { anchor, rank } = actions.rankPlacement;
+            anchor.replaceWith(rank);
+            actions.rankPlacement = null;
+        }
+        actions.artistLine = null;
+        row.el.classList.remove('rymtk-chart-actions-inline');
+    }
+
+    function placeActions(row) {
+        const actions = row.actions;
+        const artist = mobileChartLayout.matches && row.el.matches(ITEM_SELECTOR)
+            ? row.el.querySelector(CHART_ARTIST_SELECTOR) : null;
+        if (!artist || artist.closest('a')) {
+            if (actions.artistLine) {
+                const host = row.el.contains(actions.host) ? actions.host : row.el;
+                host.append(actions.wrap);
+                removeArtistActionLine(row);
+            }
+            return;
+        }
+        if (artist.parentElement === actions.artistLine && actions.wrap.parentElement === actions.artistLine) return;
+        removeArtistActionLine(row);
+        const line = element('span', '', 'rymtk-artist-action-row');
+        artist.before(line);
+        line.append(artist, actions.wrap);
+        actions.artistLine = line;
+        const rank = [...row.el.querySelectorAll(CHART_RANK_SELECTOR)].find((node) => node.getClientRects().length);
+        if (rank && actions.host.matches('.page_charts_section_charts_item_title') && !actions.host.contains(rank) && !rank.contains(actions.host)) {
+            const anchor = document.createComment('原生排名位置');
+            rank.before(anchor);
+            actions.host.append(rank);
+            actions.rankPlacement = { anchor, rank };
+        }
+        row.el.classList.add('rymtk-chart-actions-inline');
+    }
+
+    function cleanupRow(row) {
+        row.actions?.wrap?.remove();
+        removeArtistActionLine(row);
+        delete row.el.__rymtkRow;
+        row.el.classList.remove('rymtk-off', 'rymtk-focus', 'rymtk-marked-fav', 'rymtk-marked-heard', 'rymtk-marked-hidden');
+    }
+
+    function toggleMark(kind, row) {
+        if (!row) return;
+        const set = state.marks[kind];
+        const on = !set.has(row.key);
+        if (on) set.add(row.key);
+        else set.delete(row.key);
+        saveMarks();
+        if (kind === 'hidden' && on && !ui.showHidden.checked && state.highlightedKey === row.key) {
+            moveHighlight(1);
+        }
+        syncRow(row);
+        applyFilters();
+        const label = `${row.data.artist ? `${row.data.artist} – ` : ''}${row.data.title}`;
+        if (kind === 'fav') flash(on ? `已收藏：${label}` : `已取消收藏：${label}`);
+        if (kind === 'heard') flash(on ? `已标记听过：${label}` : `已取消听过：${label}`);
+        if (kind === 'hidden') flash(on ? '已隐藏，可在「显示已隐藏」里恢复。' : '已恢复显示。');
+    }
+
+    function updateDelta(row) {
+        if (!row.actions) return;
+        const badge = row.actions.delta;
+        const snapshot = state.snapshots[state.chartKey];
+        if (!snapshot || !row.data.rank) {
+            badge.hidden = true;
+            return;
+        }
+        badge.hidden = false;
+        badge.className = 'rymtk-delta';
+        const previous = snapshot.ranks?.[row.key];
+        if (!Number.isFinite(previous)) {
+            badge.textContent = 'NEW';
+            badge.classList.add('new');
+            badge.title = '上次快照中未出现';
+            return;
+        }
+        const difference = previous - row.data.rank;
+        if (!difference) {
+            badge.hidden = true;
+            return;
+        }
+        badge.textContent = difference > 0 ? `↑${difference}` : `↓${-difference}`;
+        badge.classList.add(difference > 0 ? 'up' : 'down');
+        badge.title = `上次快照第 ${previous} 名`;
+    }
+
+    function togglePlayMenu(row, anchor) {
+        if (state.playMenu?.dataset.anchor === row.key) {
+            closeMenus();
+            return;
+        }
+        openPlayMenu(row, anchor);
+    }
+
+    function playLinks(data) {
+        const query = [data.artist, data.title].filter(Boolean).join(' ');
+        const encoded = encodeURIComponent(query);
+        const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
+        const titlePath = encodeURIComponent(data.title).replace(/%20/g, '+');
+        return [
+            ['YouTube', `https://www.youtube.com/results?search_query=${encoded}`],
+            ['YouTube Music', `https://music.youtube.com/search?q=${encoded}`],
+            ['Spotify', `https://open.spotify.com/search/${encoded}`],
+            ['Apple Music', `https://music.apple.com/search?term=${encoded}`],
+            ['Bandcamp', `https://bandcamp.com/search?q=${encoded}`],
+            ['Genius 歌词', `https://genius.com/search?q=${encoded}`],
+            ['Last.fm', data.artist && data.title ? `https://www.last.fm/music/${artistPath}/_/${titlePath}` : ''],
+            ['MusicBrainz', `https://musicbrainz.org/search?query=${encoded}&type=recording`],
+        ].filter(([, href]) => href);
+    }
+
+    function openPlayMenu(row, anchor) {
+        closeMenus();
+        if (!anchor) return;
+        const data = row.data;
+        const menu = element('div', '', 'rymtk-ui rymtk-menu');
+        menu.setAttribute('role', 'menu');
+        menu.dataset.anchor = row.key;
+        menu.append(element('div', `${data.artist} – ${data.title}`, 'rymtk-menu-label'));
+        for (const [label, href] of playLinks(data)) {
+            const item = linkElement(label, href);
+            item.setAttribute('role', 'menuitem');
+            item.addEventListener('click', () => closeMenus());
+            menu.append(item);
+        }
+        menu.append(element('hr'));
+        if (data.url) {
+            const rym = linkElement('打开 RYM 条目', data.url);
+            rym.addEventListener('click', () => closeMenus());
+            menu.append(rym);
+        }
+        const copy = button('复制「歌手 – 歌名」', async () => {
+            const ok = await copyText([data.artist, data.title].filter(Boolean).join(' – '));
+            closeMenus();
+            flash(ok ? '已复制歌手和歌名。' : '复制失败，请手动选择。');
+        });
+        menu.append(copy);
+        const backdrop = element('div', '', 'rymtk-menu-backdrop');
+        backdrop.setAttribute('aria-hidden', 'true');
+        backdrop.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            closeMenus();
+        });
+        document.body.append(backdrop, menu);
+        state.menuBackdrop = backdrop;
+        positionMenu(menu, anchor);
+        menu.__anchor = anchor;
+        anchor.setAttribute('aria-expanded', 'true');
+        state.playMenu = menu;
+    }
+
+    function positionMenu(menu, anchor) {
+        const rect = anchor.getBoundingClientRect();
+        const width = menu.offsetWidth;
+        const height = menu.offsetHeight;
+        const left = Math.min(Math.max(8, rect.left), Math.max(8, innerWidth - width - 8));
+        let top = rect.bottom + 5;
+        if (top + height > innerHeight - 8) top = Math.max(8, rect.top - height - 5);
+        menu.style.left = `${left}px`;
+        menu.style.top = `${top}px`;
+    }
+
+    function closeMenus() {
+        state.playMenu?.__anchor?.setAttribute('aria-expanded', 'false');
+        state.playMenu?.remove();
+        state.playMenu = null;
+        state.menuBackdrop?.remove();
+        state.menuBackdrop = null;
+    }
+
+    function bindMenus() {
+        document.addEventListener('click', (event) => {
+            if (!state.playMenu) return;
+            if (event.target.closest?.('.rymtk-play, .rymtk-menu')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeMenus();
+        }, true);
+        window.addEventListener('scroll', () => closeMenus(), { passive: true });
+        window.addEventListener('resize', () => closeMenus(), { passive: true });
+    }
+
+    function openRow(row) {
+        if (!row?.data.url) {
+            flash('这首歌没有可打开的链接。');
+            return;
+        }
+        window.open(row.data.url, '_blank', 'noopener');
+    }
+
+    function focusRow(row) {
+        for (const item of state.rows) item.el.classList.remove('rymtk-focus');
+        row.el.classList.add('rymtk-focus');
+        state.highlightedKey = row.key;
+        row.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+
+    function moveHighlight(step) {
+        const rows = visibleRows();
+        if (!rows.length) return;
+        let index = rows.findIndex((row) => row.key === state.highlightedKey);
+        if (index < 0) index = step > 0 ? -1 : rows.length;
+        const next = rows[index + step];
+        if (next) focusRow(next);
+    }
+
+    function currentRow() {
+        return visibleRows().find((row) => row.key === state.highlightedKey) || null;
+    }
+
+    function randomRow() {
+        const rows = visibleRows();
+        if (!rows.length) {
+            flash('当前筛选下没有可随机的条目。');
+            return;
+        }
+        const row = rows[Math.floor(Math.random() * rows.length)];
+        focusRow(row);
+        openRow(row);
+        flash(`随机选中：${row.data.artist} – ${row.data.title}`);
+    }
+
+    // #endregion
+    // #region 统计
+
+    function countBy(rows, getter) {
+        const map = new Map();
+        for (const row of rows) {
+            const keys = getter(row);
+            for (const key of Array.isArray(keys) ? keys : [keys]) {
+                if (!key) continue;
+                map.set(key, (map.get(key) || 0) + 1);
+            }
+        }
+        return [...map.entries()].sort((a, b) => b[1] - a[1]);
+    }
+
+    function statCard(grid, label, value) {
+        const card = element('div', '', 'rymtk-stat');
+        card.append(element('span', label), element('b', value));
+        grid.append(card);
+    }
+
+    function barList(container, entries, onSelect) {
+        if (!entries.length) {
+            container.append(element('p', '没有数据。', 'rymtk-muted'));
+            return;
+        }
+        const max = entries.reduce((largest, [, value]) => Math.max(largest, value), 1);
+        for (const [label, value] of entries) {
+            const row = button('', () => onSelect(label), 'rymtk-bar-row');
+            const track = element('span', '', 'rymtk-bar-track');
+            const fill = element('span', '', 'rymtk-bar-fill');
+            track.setAttribute('aria-hidden', 'true');
+            fill.style.width = value ? `${Math.max(2, (value / max) * 100)}%` : '0%';
+            track.append(fill);
+            const valueNode = element('span', formatNumber(value), 'rymtk-bar-value');
+            row.append(element('span', label, 'rymtk-bar-label'), track, valueNode);
+            row.title = `筛选 ${label}`;
+            container.append(row);
+        }
+    }
+
+    function artistNames(data) {
+        return [...new Set(data.artist.split(/\s+\/\s+/).map((name) => name.trim()).filter(Boolean))];
+    }
+
+    function filterFromStat(kind, label) {
+        ui.search.value = `${kind}:${label}`;
+        applyFilters();
+        closeModal();
+        setPanelOpen(true);
+        flash(`已筛选${kind}：${label}`);
+    }
+
+    function facetEntries(kind, rows) {
+        const map = new Map();
+        for (const row of rows) {
+            const values = kind === 'artist'
+                ? artistNames(row.data)
+                : row.data.genres;
+            for (const raw of values) {
+                const value = String(raw || '').trim();
+                if (!value) continue;
+                map.set(value, (map.get(value) || 0) + 1);
+            }
+        }
+        return [...map.entries()].map(([name, count]) => ({ name, count }));
+    }
+
+    function showFacet(kind) {
+        const label = kind === 'artist' ? '歌手' : '流派';
+        openModal(`${label}列表`, (body) => {
+            const rows = visibleRows();
+            body.append(element('p', `基于当前筛选显示的 ${rows.length} 条，点击条目即可搜索（筛选当前榜单）。`, 'rymtk-muted'));
+            const entries = facetEntries(kind, rows);
+            if (!entries.length) {
+                body.append(element('p', '没有数据。', 'rymtk-muted'));
+                return;
+            }
+            const controls = element('div', '', 'rymtk-facet-controls');
+            const sort = element('select');
+            sort.setAttribute('aria-label', `${label}排序方式`);
+            for (const [value, text] of [
+                ['count-desc', '出现次数（多→少）'], ['count-asc', '出现次数（少→多）'],
+                ['name-asc', '名称 A→Z'], ['name-desc', '名称 Z→A'],
+            ]) {
+                const option = element('option', text);
+                option.value = value;
+                sort.append(option);
+            }
+            controls.append(sort, element('span', `${entries.length} 个${label}`, 'rymtk-muted'));
+            const list = element('div', '', 'rymtk-facet-list');
+            body.append(controls, list);
+            const render = () => {
+                const compare = {
+                    'count-desc': (a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hans-CN'),
+                    'count-asc': (a, b) => a.count - b.count || a.name.localeCompare(b.name, 'zh-Hans-CN'),
+                    'name-asc': (a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'),
+                    'name-desc': (a, b) => b.name.localeCompare(a.name, 'zh-Hans-CN'),
+                }[sort.value] || ((a, b) => b.count - a.count);
+                list.textContent = '';
+                for (const entry of [...entries].sort(compare)) {
+                    const item = element('button', '', 'rymtk-facet-item');
+                    item.type = 'button';
+                    item.append(element('span', entry.name, 'rymtk-facet-name'), element('span', formatNumber(entry.count), 'rymtk-facet-count'));
+                    item.title = `搜索：${entry.name}`;
+                    item.addEventListener('click', () => {
+                        ui.search.value = entry.name;
+                        applyFilters();
+                        closeModal();
+                        flash(`已筛选${label}：${entry.name}`);
+                    });
+                    list.append(item);
+                }
+            };
+            sort.addEventListener('change', render);
+            render();
+        });
+    }
+
+    function showStats() {
+        openModal('榜单统计', (body) => {
+            const rows = visibleRows();
+            body.append(element('p', `基于当前筛选显示的 ${rows.length} 首（共 ${state.rows.length} 首）。`, 'rymtk-muted'));
+            if (!rows.length) return;
+            body.append(element('p', '点击评分区间、年代、歌手或流派即可筛选。', 'rymtk-muted'));
+
+            const rated = rows.filter((row) => row.data.rating > 0);
+            const average = rated.length ? rated.reduce((sum, row) => sum + row.data.rating, 0) / rated.length : 0;
+            const weightSum = rated.reduce((sum, row) => sum + row.data.ratings, 0);
+            const weighted = weightSum ? rated.reduce((sum, row) => sum + row.data.rating * row.data.ratings, 0) / weightSum : 0;
+            const totalRatings = rows.reduce((sum, row) => sum + row.data.ratings, 0);
+            const years = rows.map((row) => row.data.year).filter(Boolean).sort((a, b) => a - b);
+            const favorites = rows.filter((row) => state.marks.fav.has(row.key)).length;
+
+            const grid = element('div', '', 'rymtk-stat-grid');
+            statCard(grid, '条目', formatNumber(rows.length));
+            statCard(grid, '平均评分', average ? average.toFixed(2) : '—');
+            statCard(grid, '加权平均', weighted ? weighted.toFixed(2) : '—');
+            statCard(grid, '评价总数', totalRatings ? formatNumber(totalRatings) : '—');
+            statCard(grid, '年份跨度', years.length ? `${years[0]}–${years[years.length - 1]}` : '—');
+            statCard(grid, '收藏', formatNumber(favorites));
+            body.append(grid);
+
+            const ratingSection = element('section');
+            ratingSection.append(element('h3', '评分分布'));
+            barList(ratingSection, RATING_BINS.map(([label, test]) => [label, rows.filter((row) => test(row.data.rating)).length]),
+                (label) => filterFromStat('评分', label));
+            body.append(ratingSection);
+
+            const decadeMap = new Map();
+            for (const row of rows) {
+                if (!row.data.year) continue;
+                const decade = `${Math.floor(row.data.year / 10) * 10}s`;
+                decadeMap.set(decade, (decadeMap.get(decade) || 0) + 1);
+            }
+            const decades = [...decadeMap.entries()].sort((a, b) => Number.parseInt(a[0], 10) - Number.parseInt(b[0], 10));
+            const decadeSection = element('section');
+            decadeSection.append(element('h3', '年代分布'));
+            barList(decadeSection, decades, (label) => filterFromStat('年代', label));
+            body.append(decadeSection);
+
+            const artistSection = element('section');
+            artistSection.append(element('h3', '全部歌手'));
+            barList(artistSection, countBy(rows, (row) => artistNames(row.data)), (label) => filterFromStat('歌手', label));
+            body.append(artistSection);
+
+            const genreSection = element('section');
+            genreSection.append(element('h3', '流派分布'));
+            barList(genreSection, countBy(rows, (row) => row.data.genres).slice(0, 10), (label) => filterFromStat('流派', label));
+            body.append(genreSection);
+        });
+    }
+
+    // #endregion
+    // #region 导出
+
+    function csvCell(value) {
+        const text = String(value ?? '');
+        return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    }
+
+    function markdownCell(value) {
+        return String(value ?? '')
+            .replace(/\|/g, '\\|').replace(/\[/g, '\\[').replace(/\]/g, '\\]')
+            .replace(/\r?\n/g, ' ');
+    }
+
+    function exportRecord(row) {
+        const data = row.data;
+        return {
+            rank: data.rank || '',
+            title: data.title,
+            artist: data.artist,
+            year: data.year || '',
+            rating: data.rating ? data.rating.toFixed(2) : '',
+            ratings: data.ratings || '',
+            genres: data.genres.join('; '),
+            url: data.url,
+            cover: data.cover,
+        };
+    }
+
+    function buildExport(rows, format) {
+        const records = rows.map(exportRecord);
+        const meta = FORMATS[format] || FORMATS.csv;
+        if (format === 'json') {
+            return { text: JSON.stringify(records, null, 2), ...meta };
+        }
+        if (format === 'markdown') {
+            const lines = [
+                '| 排名 | 歌名 | 歌手 | 年份 | 评分 | 评分数 | 流派 |',
+                '| ---: | --- | --- | ---: | ---: | ---: | --- |',
+            ];
+            for (const record of records) {
+                const title = record.url ? `[${markdownCell(record.title)}](${record.url.replace(/\)/g, '%29')})` : markdownCell(record.title);
+                lines.push(`| ${record.rank} | ${title} | ${markdownCell(record.artist)} | ${record.year} | ${record.rating} | ${record.ratings} | ${markdownCell(record.genres)} |`);
+            }
+            return { text: lines.join('\n'), ...meta };
+        }
+        if (format === 'text') {
+            const lines = records.map((record) => {
+                const metaLine = [record.year && `(${record.year})`, record.rating && `★${record.rating}`, record.ratings && `${record.ratings} 人评分`]
+                    .filter(Boolean).join(' ');
+                return `${record.rank}. ${record.artist} – ${record.title}${metaLine ? ` ${metaLine}` : ''}${record.url ? `\n   ${record.url}` : ''}`;
+            });
+            return { text: lines.join('\n'), ...meta };
+        }
+        const separator = format === 'tsv' ? '\t' : ',';
+        const header = ['排名', '歌名', '歌手', '年份', '评分', '评分人数', '流派', '链接', '封面'];
+        const keys = ['rank', 'title', 'artist', 'year', 'rating', 'ratings', 'genres', 'url', 'cover'];
+        const cell = format === 'tsv'
+            ? (value) => String(value ?? '').replace(/[\t\r\n]+/g, ' ')
+            : csvCell;
+        const lines = [header, ...records.map((record) => keys.map((key) => record[key]))]
+            .map((cells) => cells.map(cell).join(separator));
+        return { text: '﻿' + lines.join('\r\n'), ...meta };
+    }
+
+    function exportFilename(ext) {
+        const slug = (location.pathname.replace(/^\/charts\/?/, '') || 'chart')
+            .replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 70) || 'chart';
+        const date = new Date().toISOString().slice(0, 10);
+        return `rym-${slug}-${date}.${ext}`;
+    }
+
+    function showExport() {
+        openModal('导出榜单', (body) => {
+            const controls = element('div', '', 'rymtk-form-row');
+            const scopeLabel = element('label');
+            scopeLabel.append(element('span', '范围'));
+            const scope = element('select');
+            for (const [value, label] of [
+                ['visible', `当前筛选（${visibleRows().length}）`],
+                ['all', `全部（${state.rows.length}）`],
+                ['fav', `仅收藏（${state.rows.filter((row) => state.marks.fav.has(row.key)).length}）`],
+                ['heard', `已听（${state.rows.filter((row) => state.marks.heard.has(row.key)).length}）`],
+            ]) {
+                const option = element('option', label);
+                option.value = value;
+                scope.append(option);
+            }
+            scopeLabel.append(scope);
+
+            const formatLabel = element('label');
+            formatLabel.append(element('span', '格式'));
+            const formatSelect = element('select');
+            for (const [value, item] of Object.entries(FORMATS)) {
+                const option = element('option', item.label);
+                option.value = value;
+                formatSelect.append(option);
+            }
+            formatLabel.append(formatSelect);
+            controls.append(scopeLabel, formatLabel);
+
+            const info = element('p', '', 'rymtk-muted');
+            const preview = element('pre', '', 'rymtk-export-preview');
+            const tools = element('div', '', 'rymtk-tools');
+            let last = { text: '', ext: 'csv', mime: FORMATS.csv.mime };
+
+            function collect() {
+                if (scope.value === 'all') return state.rows;
+                if (scope.value === 'fav') return state.rows.filter((row) => state.marks.fav.has(row.key));
+                if (scope.value === 'heard') return state.rows.filter((row) => state.marks.heard.has(row.key));
+                return visibleRows();
+            }
+
+            function refresh() {
+                last = buildExport(collect(), formatSelect.value);
+                preview.textContent = `${last.text.slice(0, 1600)}${last.text.length > 1600 ? '\n…' : ''}`;
+                info.textContent = `${collect().length} 条 · ${(FORMATS[formatSelect.value] || FORMATS.csv).label} · ${last.text.length} 字符`;
+            }
+
+            const copy = button('复制到剪贴板', async () => {
+                const ok = await copyText(last.text);
+                flash(ok ? '导出内容已复制到剪贴板。' : '复制失败，可在下方预览中手动选择。');
+            });
+            const save = button('下载文件', () => {
+                download(last.text, exportFilename(last.ext), last.mime);
+                flash(`已开始下载 ${exportFilename(last.ext)}。`);
+            }, 'rymtk-primary');
+            tools.append(copy, save);
+
+            scope.addEventListener('change', refresh);
+            formatSelect.addEventListener('change', refresh);
+            body.append(controls, info, preview, tools);
+            refresh();
+        });
+    }
+
+    // #endregion
+    // #region 快照与帮助
+
+    function saveSnapshot() {
+        const ranks = {};
+        for (const row of state.rows) {
+            if (row.data.rank) ranks[row.key] = row.data.rank;
+        }
+        state.snapshots[state.chartKey] = { savedAt: Date.now(), ranks };
+        setJSON(SNAPSHOT_KEY, state.snapshots);
+        for (const row of state.rows) updateDelta(row);
+    }
+
+    function armDanger(node, label, action) {
+        let timer = 0;
+        let armed = false;
+        node.addEventListener('click', () => {
+            if (!armed) {
+                armed = true;
+                node.dataset.label = node.textContent;
+                node.textContent = `再点一次确认：${label}`;
+                node.classList.add('rymtk-danger');
+                timer = setTimeout(() => {
+                    armed = false;
+                    node.textContent = node.dataset.label;
+                    node.classList.remove('rymtk-danger');
+                }, 4000);
+                return;
+            }
+            clearTimeout(timer);
+            action();
+        });
+        return node;
+    }
+
+    function showSnapshot() {
+        openModal('排名快照', (body, close) => {
+            const snapshot = state.snapshots[state.chartKey];
+            body.append(element('p', '快照会记录当前榜单的排名；之后再次打开同一榜单时，条目旁会显示 ↑ / ↓ / NEW。'));
+            body.append(element('p', snapshot
+                ? `最近快照：${new Date(snapshot.savedAt).toLocaleString('zh-CN')}，记录 ${Object.keys(snapshot.ranks || {}).length} 条排名。`
+                : '这个榜单还没有保存过快照。', snapshot ? '' : 'rymtk-muted'));
+
+            const tools = element('div', '', 'rymtk-tools');
+            const save = button('保存当前排名', () => {
+                saveSnapshot();
+                close();
+                flash(`快照已保存（${Object.keys(state.snapshots[state.chartKey].ranks).length} 条）。`);
+            }, 'rymtk-primary');
+            const clear = armDanger(button('清除本榜快照', () => {}), '清除快照', () => {
+                delete state.snapshots[state.chartKey];
+                setJSON(SNAPSHOT_KEY, state.snapshots);
+                for (const row of state.rows) updateDelta(row);
+                close();
+                flash('本榜快照已清除。');
+            });
+            const clearMarks = armDanger(button('清空所有标记', () => {}), '清空收藏 / 已听 / 隐藏', () => {
+                state.marks.fav.clear();
+                state.marks.heard.clear();
+                state.marks.hidden.clear();
+                saveMarks();
+                for (const row of state.rows) syncRow(row);
+                applyFilters();
+                close();
+                flash('所有收藏、已听和隐藏标记已清空。');
+            });
+            clear.disabled = !snapshot;
+            clearMarks.classList.add('rymtk-danger');
+            tools.append(save, clear, clearMarks);
+            body.append(tools);
+        });
+    }
+
+    function diagnose() {
+        const section = document.querySelector(CHART_SECTION_SELECTOR);
+        const report = [
+            'RYM 榜单工具包诊断信息',
+            `URL: ${location.href}`,
+            `条目数: ${listItems().length}`,
+            `榜单容器: ${section ? '已找到' : '未找到'}`,
+            `下一页: ${findNextUrl() || '未找到'}`,
+            '',
+            (section || document.body).outerHTML.slice(0, 6000),
+        ].join('\n');
+        console.log('[RYM 榜单工具包] 诊断信息\n' + report);
+        copyText(report).then((ok) => flash(ok ? '诊断信息已复制到剪贴板。' : '诊断信息已输出到控制台。'));
+    }
+
+    function showHelp() {
+        openModal('RYM 榜单工具包 · 帮助', (body) => {
+            body.append(element('p', '所有筛选、排序、标记和快照都只保存在本机浏览器（localStorage），不会同步到 RYM 账号。'));
+            body.append(element('h3', '快捷键'));
+            const keys = element('dl', '', 'rymtk-keys');
+            for (const [key, description] of SHORTCUTS) {
+                const term = element('dt');
+                term.append(element('kbd', key));
+                keys.append(term, element('dd', description));
+            }
+            body.append(keys);
+
+            body.append(element('h3', '能做什么'));
+            const list = element('ul');
+            for (const text of [
+                '搜索、年份、最低评分、最少评分人数筛选；按评分、年份、歌手等排序。',
+                '搜索框下的「歌手 / 流派」会列出当前显示条目的歌手或流派，可按次数或名称排序，点条目直接筛选。',
+                '统计当前筛选结果的评分、年代、全部歌手和流派；点击图表条目会把对应的筛选条件填入搜索框。',
+                '「当前列表」用于切换同一页面内要筛选、排序和统计的列表，例如唱片目录和热门歌曲。',
+                '封面下显示 RYM 提供的评分和评分人数。作品名和歌手名超出一行时会滚动，可在面板调整速度，设为 0 可关闭。',
+                '「去广告」会收起 RYM 的广告位和订阅促销横幅，连带空白占位一起隐藏，可在面板里开关。',
+                '导出 CSV / TSV / Markdown / JSON / 纯文本；CSV 带 BOM，Excel 打开中文不乱码。',
+                '每首歌旁有收藏、听过、试听菜单和隐藏按钮；试听菜单可直接跳到 YouTube、Spotify、Apple Music、Last.fm 等。',
+                '保存排名快照，下次打开同一榜单时看到排名的涨跌。',
+                'Last.fm 导入：填写用户名和免费 API Key，把 Last.fm 的热门专辑/歌曲、最近播放或喜欢的歌曲匹配到当前榜单，标为已听或收藏（只读取，不写回 Last.fm）。',
+                '「加载更多」会抓取榜单的下一页并接在当前列表后面；RYM 的第 2 页起需要登录，未登录时会提示先登录。',
+                '悬浮球可以拖动，位置会记住；面板宽度、筛选状态按榜单分别记住。',
+            ]) list.append(element('li', text));
+            body.append(list);
+
+            body.append(element('h3', '如果页面结构变了'));
+            body.append(element('p', '如果工具条显示未识别到条目，或「加载更多」找不到下一页，可以复制诊断信息后反馈。'));
+            const diag = button('复制诊断信息', () => diagnose());
+            body.append(diag);
+        });
+    }
+
+    // #endregion
+    // #region 加载更多
+
+    function findNextUrl(doc = document, base = location.href) {
+        let anchor = doc.querySelector('a[rel="next"]');
+        if (!anchor) {
+            const scope = doc.querySelector('.ui_pagination, .pagination, nav.pagination');
+            if (scope) {
+                anchor = [...scope.querySelectorAll('a[href]')].find((item) =>
+                    /\bnext\b|[›»→]/i.test(item.textContent));
+            }
+        }
+        if (!anchor) {
+            anchor = [...doc.querySelectorAll('a.ui_pagination_next, a.pagination_next, .ui_pagination_next a, .pagination_next a')]
+                .find((item) => item.getAttribute('href'));
+        }
+        const href = anchor?.getAttribute('href');
+        if (!href) return '';
+        try {
+            const baseUrl = new URL(base, location.href);
+            const url = new URL(href, baseUrl);
+            if (url.origin !== location.origin) return '';
+            return url.href === baseUrl.href ? '' : url.href;
+        } catch {
+            return '';
+        }
+    }
+
+    let loading = false;
+
+    async function loadMore() {
+        if (loading || !ui) return;
+        if (state.nextUrl === null) {
+            const found = findNextUrl();
+            if (!found) {
+                flash('没有找到下一页链接，可能已经到最后一页。');
+                return;
+            }
+            state.nextUrl = found;
+        }
+        const url = state.nextUrl;
+        if (!url) {
+            flash('没有找到下一页链接，可能已经到最后一页。');
+            return;
+        }
+        loading = true;
+        ui.more.disabled = true;
+        ui.more.textContent = '加载中…';
+        try {
+            const response = await fetch(url, { credentials: 'same-origin' });
+            if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}（可能需要登录或稍后重试）`);
+            const html = await response.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const section = doc.querySelector(CHART_SECTION_SELECTOR);
+            const items = [...(section || doc).querySelectorAll(ITEM_SELECTOR)];
+            if (!items.length) {
+                const pageTitle = doc.title || '';
+                if (/log in|sign in|登录/i.test(pageTitle) || doc.querySelector('input[name="username"], input[name="password"], form[action*="login"]')) {
+                    throw new Error('下一页需要登录 RYM：请先在 Via 里登录，再点「加载更多」。');
+                }
+                if (/just a moment|请稍候|quick verification/i.test(pageTitle)) {
+                    throw new Error('下一页被 Cloudflare 拦截，请稍后重试。');
+                }
+                throw new Error('下一页没有识别到榜单条目，页面结构可能已变化。');
+            }
+            const container = listContainer();
+            if (!container) throw new Error('没有找到当前榜单的列表容器。');
+            const seen = new Set(state.rows.map((row) => row.key));
+            const baseRank = state.rows.reduce((max, row) => Math.max(max, row.data.rank || 0), state.rows.length);
+            let added = 0;
+            for (const item of items) {
+                const data = extract(item, 0);
+                if (!data.key || seen.has(data.key)) continue;
+                seen.add(data.key);
+                // 下一页的 wrapper 自带正确的全局排名（counter-reset），
+                // 因此连同 wrapper 一起克隆并追加到真正的列表容器里；
+                // 只追加裸条目或塞进第一个 wrapper 会让排名全部显示为 1。
+                const sourceWrapper = itemWrapper(item);
+                const globalRank = data.rank || wrapperRank(sourceWrapper) || baseRank + added + 1;
+                const clone = document.importNode(sourceWrapper || item, true);
+                clone.removeAttribute('id');
+                for (const node of clone.querySelectorAll('[id]')) node.removeAttribute('id');
+                if (sourceWrapper && !wrapperRank(sourceWrapper)) {
+                    clone.setAttribute('style', `counter-reset:component_charts_counter ${globalRank};`);
+                }
+                const cloneItem = sourceWrapper
+                    ? clone.querySelector(ITEM_SELECTOR) || clone
+                    : clone;
+                cloneItem.dataset.rymtkRank = String(globalRank);
+                cloneItem.dataset.rymtkAppended = '1';
+                container.append(clone);
+                activateLazyMedia(clone);
+                added++;
+            }
+            const next = findNextUrl(doc, url);
+            state.nextUrl = next && next !== url ? next : '';
+            scan();
+            flash(added ? `已加载下一页，新增 ${added} 条。` : '下一页的条目都已经在当前列表中。');
+        } catch (error) {
+            flash(error.message || '加载下一页失败。');
+        } finally {
+            loading = false;
+            if (state.nextUrl === '') {
+                ui.more.disabled = true;
+                ui.more.textContent = '已到最后一页';
+            } else {
+                ui.more.disabled = false;
+                ui.more.textContent = '加载更多';
+            }
+        }
+    }
+
+    // #endregion
+    // #region 扫描与快捷键
+
+    function scan() {
+        if (state.scanning || !ui) return;
+        state.scanning = true;
+        try {
+            const items = listItems();
+            const rows = [];
+            const seen = new Set();
+            items.forEach((item, index) => {
+                if (seen.has(item)) return;
+                seen.add(item);
+                let row = item.__rymtkRow;
+                const data = extract(item, index);
+                if (!data.key) {
+                    if (row) rows.push(row);
+                    return;
+                }
+                if (row && row.key !== data.key) {
+                    cleanupRow(row);
+                    row = null;
+                }
+                if (!row) {
+                    row = { el: item, key: data.key, data, order: index, actions: null };
+                    item.__rymtkRow = row;
+                    buildActions(row);
+                } else {
+                    data.rank = data.rank || row.data.rank || row.order + 1;
+                    row.data = data;
+                    row.el = item;
+                    if (!row.actions?.wrap?.isConnected) {
+                        row.actions = null;
+                        buildActions(row);
+                    }
+                }
+                if (!row.data.rank) row.data.rank = index + 1;
+                placeActions(row);
+                syncRow(row);
+                updateDelta(row);
+                rows.push(row);
+            });
+            const rowSet = new Set(rows);
+            for (const row of state.rows) {
+                if (!rowSet.has(row)) cleanupRow(row);
+            }
+            state.rows = rows;
+            syncListPresentation();
+            sortRows(ui.sort.value);
+            applyFilters();
+            if (!state.statusTimer) ui.status.textContent = defaultStatus();
+        } finally {
+            state.scanning = false;
+        }
+    }
+
+    function isOwnUi(node) {
+        return isOwnNode(node);
+    }
+
+    function observe() {
+        let timer = 0;
+        new MutationObserver((records) => {
+            if (state.sorting) return;
+            const relevant = records.some((record) => {
+                if (isOwnUi(record.target.nodeType === 1 ? record.target : record.target.parentElement)) return false;
+                if (record.type === 'characterData') return true;
+                const nodes = [...record.addedNodes, ...record.removedNodes];
+                return nodes.some((node) => node.nodeType === 1 && !isOwnUi(node));
+            });
+            if (!relevant) return;
+            clearTimeout(timer);
+            timer = setTimeout(scan, 200);
+            scheduleAdsCleanup();
+        }).observe(document.body, { childList: true, characterData: true, subtree: true });
+    }
+
+    // 非榜单页只关心广告节点：DOM 变化后重新清理，不触发榜单扫描。
+    function observeAds() {
+        let timer = 0;
+        new MutationObserver((records) => {
+            const relevant = records.some((record) =>
+                [...record.addedNodes].some((node) => node.nodeType === 1 && !isOwnUi(node)));
+            if (!relevant) return;
+            clearTimeout(timer);
+            timer = setTimeout(cleanupAds, 300);
+        }).observe(document.body, { childList: true, subtree: true });
+    }
+
+    function isTyping(node) {
+        const target = node instanceof Element ? node : node?.parentElement;
+        return !!target?.closest?.('input, textarea, select, [contenteditable="true"], [contenteditable=""]');
+    }
+
+    function bindKeyboard() {
+        document.addEventListener('keydown', (event) => {
+            if (event.isComposing) return;
+            const typing = isTyping(event.target);
+            if (event.key === 'Escape') {
+                if (state.modal) {
+                    closeModal();
+                    event.preventDefault();
+                    return;
+                }
+                if (state.playMenu) {
+                    closeMenus();
+                    event.preventDefault();
+                    return;
+                }
+                if (ui && event.target === ui.search) {
+                    if (ui.search.value) {
+                        ui.search.value = '';
+                        applyFilters();
+                    } else {
+                        setPanelOpen(false);
+                    }
+                    event.preventDefault();
+                    return;
+                }
+                if (ui && !ui.panel.hidden) {
+                    setPanelOpen(false);
+                    event.preventDefault();
+                }
+                return;
+            }
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            if (typing || state.modal) return;
+            const key = event.key.toLowerCase();
+            if (key === '/') {
+                event.preventDefault();
+                setPanelOpen(true);
+                ui?.search.focus();
+                ui?.search.select();
+                return;
+            }
+            if (event.key === '?') {
+                event.preventDefault();
+                showHelp();
+                return;
+            }
+            if (key === 'j' || key === 'k') {
+                event.preventDefault();
+                moveHighlight(key === 'j' ? 1 : -1);
+                return;
+            }
+            if (event.key === 'Enter') {
+                if (event.target.closest?.('a, button, [role="button"]')) return;
+                const row = currentRow();
+                if (row) {
+                    event.preventDefault();
+                    openRow(row);
+                }
+                return;
+            }
+            if (key === 'p') {
+                const row = currentRow();
+                if (row) {
+                    event.preventDefault();
+                    togglePlayMenu(row, row.actions?.play);
+                } else {
+                    flash('先用 j / k 选中一首。');
+                }
+                return;
+            }
+            if (key === 'f' || key === 'v' || key === 'x') {
+                const row = currentRow();
+                if (!row) {
+                    flash('先用 j / k 选中一首。');
+                    return;
+                }
+                if (event.repeat) return;
+                event.preventDefault();
+                if (key === 'f') toggleMark('fav', row);
+                if (key === 'v') toggleMark('heard', row);
+                if (key === 'x') toggleMark('hidden', row);
+                return;
+            }
+            if (key === 'r') {
+                event.preventDefault();
+                randomRow();
+                return;
+            }
+            if (key === 't') {
+                event.preventDefault();
+                showStats();
+                return;
+            }
+            if (key === 'e') {
+                event.preventDefault();
+                showExport();
+            }
+        });
+    }
+
+    // #endregion
+    // #region 弹窗与状态
+
+    function openModal(title, build) {
+        closeModal();
+        closeMenus();
+        const backdrop = element('div', '', 'rymtk-ui rymtk-backdrop');
+        const modal = element('section', '', 'rymtk-modal');
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', title);
+        const head = element('div', '', 'rymtk-modal-head');
+        head.append(element('h2', title), button('关闭', closeModal));
+        const body = element('div', '', 'rymtk-modal-body');
+        build(body, closeModal);
+        modal.append(head, body);
+        backdrop.append(modal);
+        backdrop.addEventListener('click', (event) => {
+            if (event.target === backdrop) closeModal();
+        });
+        document.body.append(backdrop);
+        state.modal = { backdrop, close: closeModal };
+        modal.querySelector('button, [href], input, select, textarea')?.focus({ preventScroll: true });
+    }
+
+    function closeModal() {
+        state.modal?.backdrop.remove();
+        state.modal = null;
+    }
+
+    function defaultStatus() {
+        if (!state.rows.length) return '未识别到歌曲 / 专辑条目：可在「帮助 → 复制诊断信息」里反馈页面结构。';
+        const favorites = state.rows.filter((row) => state.marks.fav.has(row.key)).length;
+        const heard = state.rows.filter((row) => state.marks.heard.has(row.key)).length;
+        const parts = [];
+        if (favorites) parts.push(`收藏 ${favorites}`);
+        if (heard) parts.push(`已听 ${heard}`);
+        if (innerWidth > 640) parts.push('按 / 搜索', 'j / k 移动', '? 快捷键');
+        else parts.push('点悬浮球开合面板');
+        return parts.join(' · ');
+    }
+
+    function flash(message) {
+        if (!ui) return;
+        ui.status.textContent = message;
+        clearTimeout(state.statusTimer);
+        state.statusTimer = setTimeout(() => {
+            state.statusTimer = 0;
+            if (ui) ui.status.textContent = defaultStatus();
+        }, 4800);
+    }
+
+    // #endregion
+    // #region 启动
+
+    function mount() {
+        addStyle();
+        // 去广告是全站功能，默认开启。
+        document.body.classList.toggle('rymtk-noads', loadSettings().noAds !== false);
+        // 只要页面上有成组的歌曲 / 专辑列表（榜单、歌手页、歌单、流派页、
+        // 搜索结果……），就挂载工具面板；否则只保留全站去广告。
+        state.lists = detectLists();
+        if (state.lists.length || IS_CHART_PAGE) {
+            if (!state.lists.length) {
+                // 榜单条目可能稍后才渲染，先占位，稍后再扫。
+                state.lists.push({ type: 'charts', selector: ITEM_SELECTOR, label: '榜单', display: '榜单', count: 0 });
+            }
+            startToolkit();
+        } else {
+            // 列表可能是脚本注入后才渲染的，稍后再试一次。
+            setTimeout(() => {
+                state.lists = detectLists();
+                if (state.lists.length) startToolkit();
+            }, 2000);
+        }
+        observeAds();
+        cleanupAds();
+        setTimeout(cleanupAds, 1500);
+        setTimeout(cleanupAds, 4000);
+    }
+
+    function startToolkit() {
+        if (ui) return;
+        activeList = state.lists[0] || null;
+        mountUI();
+        bindKeyboard();
+        bindMenus();
+        if (activeList) scan();
+        observe();
+        mobileChartLayout.addEventListener('change', scan);
+        setTimeout(() => {
+            const found = detectLists();
+            if (found.length) {
+                const sameIndex = activeList ? state.lists.indexOf(activeList) : -1;
+                state.lists = found;
+                activeList = found[sameIndex] || found.find((list) => list.display === activeList?.display) || found[0];
+                refreshListSelect();
+                updateToolVisibility();
+                scan();
+            }
+            cleanupAds();
+        }, 1500);
+        setTimeout(() => {
+            if (!activeList) return;
+            const found = detectLists();
+            if (found.length !== state.lists.length) {
+                const sameIndex = state.lists.indexOf(activeList);
+                state.lists = found;
+                activeList = found[sameIndex] || activeList;
+                refreshListSelect();
+                scan();
+            }
+            cleanupAds();
+        }, 4000);
+        setTimeout(cleanupAds, 8000);
+    }
+
+    if (document.body) mount();
+    else document.addEventListener('DOMContentLoaded', mount, { once: true });
+
+    // #endregion
+})();
