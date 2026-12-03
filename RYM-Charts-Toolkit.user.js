@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.5.8
+// @version      1.5.9
 // @updateURL    https://gitee.com/lijiaxin2858/userscripts/raw/master/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://gitee.com/lijiaxin2858/userscripts/raw/master/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键与分页加载。
