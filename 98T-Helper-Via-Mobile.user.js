@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.93
+// @version      1.2.7.94
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.93";
+    const scriptVer = "v1.2.7.94";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -7728,11 +7728,12 @@
         const requests = new Map();
         const desktopPages = new Map();
         const queue = [];
-        let hideWithoutImages = false;
+        let hideWithoutImages = GM_getValue("bgshAuthorHideNoImage", true) !== false;
         let running = 0;
 
-        const filterButton = createButton("bgshAuthorImageFilter", "隐藏无图片帖子", () => {
+        const filterButton = createButton("bgshAuthorImageFilter", hideWithoutImages ? "显示无图片帖子" : "隐藏无图片帖子", () => {
             hideWithoutImages = !hideWithoutImages;
+            GM_setValue("bgshAuthorHideNoImage", hideWithoutImages);
             filterButton.textContent = hideWithoutImages ? "显示无图片帖子" : "隐藏无图片帖子";
             filterButton.setAttribute("aria-pressed", String(hideWithoutImages));
             for (const entry of entries.values()) {
@@ -7740,7 +7741,7 @@
                 if (hideWithoutImages && !entry.queued && entry.imageState === "unknown" && (!replies || entry.target.pid)) schedule(entry);
             }
         });
-        filterButton.setAttribute("aria-pressed", "false");
+        filterButton.setAttribute("aria-pressed", String(hideWithoutImages));
         toolbar.appendChild(filterButton);
 
         function updateVisibility(entry) {
@@ -9790,7 +9791,82 @@
             menuButton.style.boxShadow = '0 4px 20px rgba(247,151,30,0.3)';
         });
 
+        // 眼睛按钮支持拖动：拖到任意位置后自动记住，点击仍是显示/隐藏工具栏。
+        let dragState = null;
+        menuButton.style.touchAction = "none";
+        menuButton.addEventListener("pointerdown", event => {
+            if (event.pointerType === "mouse" && event.button !== 0) return;
+            const rect = menuButton.getBoundingClientRect();
+            dragState = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                startLeft: rect.left,
+                startTop: rect.top,
+                left: rect.left,
+                top: rect.top,
+                moved: false,
+            };
+            try { menuButton.setPointerCapture(event.pointerId); } catch (error) {}
+        });
+        menuButton.addEventListener("pointermove", event => {
+            if (!dragState || dragState.pointerId !== event.pointerId) return;
+            const dx = event.clientX - dragState.startX;
+            const dy = event.clientY - dragState.startY;
+            if (!dragState.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+            dragState.moved = true;
+            menuButton.style.transition = "none";
+            menuButton.style.transform = "scale(1)";
+            const position = applyMenuButtonPosition(menuButton, {
+                left: dragState.startLeft + dx,
+                top: dragState.startTop + dy,
+            });
+            dragState.left = position.left;
+            dragState.top = position.top;
+            event.preventDefault();
+        });
+        const finishDrag = event => {
+            if (!dragState || dragState.pointerId !== event.pointerId) return;
+            const { moved, left, top } = dragState;
+            dragState = null;
+            try { menuButton.releasePointerCapture(event.pointerId); } catch (error) {}
+            menuButton.style.transition = "all 0.3s ease";
+            if (!moved) return;
+            GM_setValue("bgshMenuButtonPosition", JSON.stringify({ left, top }));
+            menuButton.dataset.bgshSuppressClick = "1";
+            setTimeout(() => { delete menuButton.dataset.bgshSuppressClick; }, 400);
+        };
+        menuButton.addEventListener("pointerup", finishDrag);
+        menuButton.addEventListener("pointercancel", finishDrag);
+
         return menuButton;
+    }
+
+    function readMenuButtonPosition() {
+        try {
+            const saved = JSON.parse(GM_getValue("bgshMenuButtonPosition", ""));
+            if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
+                return { left: saved.left, top: saved.top };
+            }
+        } catch (error) { /* 无有效记录 */ }
+        return null;
+    }
+
+    function clampMenuButtonPosition(menuButton, left, top) {
+        const width = menuButton.offsetWidth || 44;
+        const height = menuButton.offsetHeight || 44;
+        return {
+            left: Math.min(Math.max(8, left), Math.max(8, window.innerWidth - width - 8)),
+            top: Math.min(Math.max(8, top), Math.max(8, window.innerHeight - height - 8)),
+        };
+    }
+
+    function applyMenuButtonPosition(menuButton, position) {
+        const clamped = clampMenuButtonPosition(menuButton, position.left, position.top);
+        menuButton.style.left = clamped.left + "px";
+        menuButton.style.top = clamped.top + "px";
+        menuButton.style.right = "auto";
+        return clamped;
     }
 
     function toggleContainer(menuButton, container) {
@@ -9812,6 +9888,10 @@
         `;
 
         menuButton.addEventListener("click", () => {
+            if (menuButton.dataset.bgshSuppressClick === "1") {
+                delete menuButton.dataset.bgshSuppressClick;
+                return;
+            }
             if (isVisible) {
                 container.style.display = "none";
                 menuButton.innerHTML = eyeCloseSVG;
@@ -9834,6 +9914,23 @@
     function setMenuButtonPosition(menuButton, container) {
         if (!document.body.contains(menuButton)) {
             document.body.appendChild(menuButton);
+        }
+
+        // 用户拖动过按钮时优先使用记住的位置，并在窗口尺寸变化时重新夹取到可视区。
+        const savedPosition = readMenuButtonPosition();
+        if (savedPosition) {
+            applyMenuButtonPosition(menuButton, savedPosition);
+            if (!menuButton.dataset.bgshPositionBound) {
+                menuButton.dataset.bgshPositionBound = "1";
+                window.addEventListener("resize", () => {
+                    const position = applyMenuButtonPosition(menuButton, {
+                        left: parseFloat(menuButton.style.left) || savedPosition.left,
+                        top: parseFloat(menuButton.style.top) || savedPosition.top,
+                    });
+                    GM_setValue("bgshMenuButtonPosition", JSON.stringify(position));
+                }, { passive: true });
+            }
+            return;
         }
 
         requestAnimationFrame(() => {
@@ -10813,6 +10910,8 @@
         GM_deleteValue(FOLLOW_AUTHOR_GROUPS_KEY);
         GM_deleteValue(FOLLOW_AUTHOR_CUSTOM_GROUPS_KEY);
         GM_deleteValue("bgshFollowAuthorExpandedGroups");
+        GM_deleteValue("bgshAuthorHideNoImage");
+        GM_deleteValue("bgshMenuButtonPosition");
 
         // 内嵌搜索加强版使用独立存储，一并还原其默认值
         if (window.__bgshSearchEnhancer) {
