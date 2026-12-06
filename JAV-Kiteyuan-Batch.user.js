@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.1.13
+// @version      1.1.14
 // @updateURL    https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @description  从 JavTrailers 和 SupJav 搜索番号、批量查询纸鸢并复制磁力或打开手机云下载。
@@ -631,9 +631,10 @@
     }
 
     function batchMagnetFor115(links) {
-        // A browser can hand off the standard magnet scheme with an encoded line separator.
-        if (links.some((uri) => /[#\u0000-\u001f\u007f]|%(?:00|0a|0d)/i.test(uri))) return '';
-        const destination = links.join('%0A');
+        // 115 的 magnet: 协议会原样保留 %0A 而不解码；oof.disk://openurl/ 会 URL 解码一次，
+        // 可将编码后的换行符还原为真实换行，把所有磁力链接逐行填入云下载输入框。
+        if (!links.length) return '';
+        const destination = `oof.disk://openurl/${encodeURIComponent(links.join('\n'))}`;
         return destination.length <= 256000 ? destination : '';
     }
 
@@ -880,7 +881,7 @@
                 event.preventDefault();
                 return;
             }
-            const destination = links.length === 1 ? links[0] : batchMagnetFor115(links);
+            const destination = batchMagnetFor115(links);
             if (!destination) {
                 event.preventDefault();
                 void copyChosen(true);
@@ -888,9 +889,9 @@
             }
             openApp.href = destination;
             nativeLink.href = links[0];
-            nativeLink.hidden = links.length === 1;
+            nativeLink.hidden = false;
             selection.textContent = links.length === 1 ? '已请求打开 115生活。'
-                : `已请求打开 115生活（${links.length} 条）。若云下载未逐行显示，可返回此页复制磁力。`;
+                : `已请求打开 115生活（${links.length} 条，已按行分隔）。若 App 原添加窗口未关闭，请先返回后再点或使用「复制磁力」。`;
         }
 
         async function copyChosen(toApp) {
