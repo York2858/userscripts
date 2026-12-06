@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.6.0
+// @version      1.7.0
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
-// @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键与分页加载。
+// @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
 // @author       local
 // @match        https://rateyourmusic.com/*
 // @match        https://www.rateyourmusic.com/*
@@ -58,6 +58,10 @@
         'the', 'a', 'an', 'and', 'with', 'feat', 'ft', 'featuring', 'vs', 'versus',
         'artist', 'band', 'music', 'records', 'record', 'official', 'topic', 'vevo',
     ]);
+    const LYRICO_CTX_KEY = 'rymtk:lyrico-ctx';
+    const LYRICO_CALLBACK_URL = 'lyrico://rym-callback';
+    const LYRICO_CLIPBOARD_PREFIX = 'LYRICO_RYM_V1:';
+    const LYRICO_MAX_URI_LEN = 16000;
     const EYE_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10"/><path d="M9 20V4"/><path d="M14 20v-7"/><path d="M19 20V8"/></svg>';
     const SHORTCUTS = [
         ['/', '聚焦搜索框'],
@@ -1192,6 +1196,13 @@
             .rymtk-keys dd {margin:0;color:#9fb3cc}
             .rymtk-ui kbd {padding:1px 5px;border:1px solid #3d5273;border-bottom-width:2px;border-radius:5px;background:#1b2738;
                 color:#dfe8f5;font:11px/1.5 ui-monospace,monospace}
+            .rymtk-lyrico-pill {position:fixed;left:10px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:2147483600;
+                display:flex;align-items:center;gap:6px;max-width:calc(100vw - 74px);padding:5px 8px;border:1px solid #496591;
+                border-radius:999px;background:#131b27f2;box-shadow:0 8px 28px #0009;backdrop-filter:blur(8px)}
+            .rymtk-lyrico-meta {min-width:0;max-width:170px;color:#c8d6e8;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .rymtk-lyrico-send {min-height:28px!important;padding:3px 10px!important;border-radius:999px!important;
+                border-color:#5f8dff!important;background:#2c4a86!important;color:#fff!important;font-weight:600}
+            .rymtk-lyrico-close {min-height:26px!important;min-width:26px;padding:0!important;border-radius:50%!important;font-size:13px}
             @media (max-width:640px) {
                 .rymtk-panel {left:8px!important;right:8px!important;top:auto!important;
                     bottom:calc(8px + env(safe-area-inset-bottom))!important;width:auto!important;max-height:64vh!important}
@@ -1462,12 +1473,13 @@
         const tools = element('div', '', 'rymtk-tools');
         const stats = button('统计', () => showStats());
         const exportButton = button('导出', () => showExport());
+        const lyricoSendButton = button('回传 Lyrico', () => handleLyricoParseClick(), 'rymtk-primary');
         const random = button('随机', () => randomRow());
         const more = button('加载更多', () => loadMore());
         const snapshot = button('快照', () => showSnapshot());
         const lastfm = button('Last.fm', () => showLastfm());
         const help = button('帮助', () => showHelp());
-        tools.append(stats, exportButton, random, more, snapshot, lastfm, help);
+        tools.append(stats, exportButton, lyricoSendButton, random, more, snapshot, lastfm, help);
 
         const status = element('p', '', 'rymtk-status');
         status.setAttribute('role', 'status');
@@ -2031,7 +2043,17 @@
             closeMenus();
             flash(ok ? '已复制歌手和歌名。' : '复制失败，请手动选择。');
         });
-        menu.append(copy);
+        const lyricoSearch = button('用 Lyrico 搜歌/下载', () => {
+            closeMenus();
+            const q = new URLSearchParams({
+                action: 'search',
+                title: data.title || '',
+                artist: data.artist || '',
+                url: data.url || '',
+            });
+            location.href = `${LYRICO_CALLBACK_URL}?${q.toString()}`;
+        });
+        menu.append(copy, lyricoSearch);
         const backdrop = element('div', '', 'rymtk-menu-backdrop');
         backdrop.setAttribute('aria-hidden', 'true');
         backdrop.addEventListener('click', (event) => {
@@ -2353,7 +2375,7 @@
             : csvCell;
         const lines = [header, ...records.map((record) => keys.map((key) => record[key]))]
             .map((cells) => cells.map(cell).join(separator));
-        return { text: '﻿' + lines.join('\r\n'), ...meta };
+        return { text: '\uFEFF' + lines.join('\r\n'), ...meta };
     }
 
     function exportFilename(ext) {
@@ -2418,13 +2440,438 @@
                 download(last.text, exportFilename(last.ext), last.mime);
                 flash(`已开始下载 ${exportFilename(last.ext)}。`);
             }, 'rymtk-primary');
-            tools.append(copy, save);
+            const toLyrico = button('回传到 Lyrico', async () => {
+                const selected = collect();
+                if (!selected.length) {
+                    flash('当前范围没有可回传的条目。');
+                    return;
+                }
+                closeModal();
+                await sendToLyrico(parseChartForLyrico(selected));
+            });
+            tools.append(copy, toLyrico, save);
 
             scope.addEventListener('change', refresh);
             formatSelect.addEventListener('change', refresh);
             body.append(controls, info, preview, tools);
             refresh();
         });
+    }
+
+    // #endregion
+    // #region Lyrico 联动解析
+
+    let lyricoCtx = null;
+    let lyricoPill = null;
+
+    function toBase64Url(bytes) {
+        let binary = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function fromBase64Url(encoded) {
+        let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4) b64 += '=';
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+    }
+
+    function readLyricoContext() {
+        const hash = String(location.hash || '');
+        const match = hash.match(/lyrico_ctx=([^&]+)/);
+        if (match && match[1]) {
+            try {
+                const jsonText = new TextDecoder().decode(fromBase64Url(decodeURIComponent(match[1])));
+                const parsed = JSON.parse(jsonText);
+                if (parsed && typeof parsed === 'object') {
+                    sessionStorage.setItem(LYRICO_CTX_KEY, JSON.stringify(parsed));
+                    const cleanedHash = hash
+                        .replace(/([#&])lyrico_ctx=[^&]+(&|$)/, (_, prefix, tail) => (tail === '&' ? prefix : ''))
+                        .replace(/^#$/, '');
+                    try {
+                        history.replaceState(null, '', location.pathname + location.search + cleanedHash);
+                    } catch { /* ignore history restrictions */ }
+                    return parsed;
+                }
+            } catch { /* ignore invalid fragment */ }
+        }
+        try {
+            const raw = sessionStorage.getItem(LYRICO_CTX_KEY);
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function clearLyricoContext() {
+        lyricoCtx = null;
+        try { sessionStorage.removeItem(LYRICO_CTX_KEY); } catch { /* ignore */ }
+        if (lyricoPill && detectLyricoPageKind() === 'search') {
+            lyricoPill.remove();
+            lyricoPill = null;
+        } else {
+            refreshLyricoPill();
+        }
+    }
+
+    function toAbsoluteRymUrl(rawUrl) {
+        const raw = String(rawUrl || '').trim();
+        if (!raw || /^data:/i.test(raw)) return '';
+        if (raw.startsWith('//')) return `https:${raw}`;
+        if (raw.startsWith('/')) return `https://rateyourmusic.com${raw}`;
+        return raw;
+    }
+
+    function detectLyricoPageKind() {
+        const path = location.pathname || '/';
+        if (/^\/artist\/[^/]+/i.test(path) && document.querySelector('h1.artist_name_hdr')) return 'artist';
+        if (/^\/(?:release|album)\//i.test(path) && document.querySelector('div.album_title, table.album_info')) return 'album';
+        if (/^\/song\//i.test(path) && document.querySelector('.page_song_header_main_info')) return 'song';
+        if (state.rows.length > 0 || IS_CHART_PAGE || /^\/list\//i.test(path)) return 'chart';
+        if (/^\/search/i.test(path)) return 'search';
+        return null;
+    }
+
+    function extractAdjacentHeaderText(headerNode) {
+        const parts = [];
+        let cursor = headerNode.nextSibling;
+        while (cursor) {
+            if (cursor.nodeType === 1) {
+                const el = cursor;
+                if (el.classList?.contains('info_hdr') || el.classList?.contains('clear') || el.tagName === 'HR') break;
+                const text = cleanText(el);
+                if (text) parts.push(text);
+            } else if (cursor.nodeType === 3) {
+                const text = String(cursor.textContent || '').replace(/\s+/g, ' ').trim();
+                if (text) parts.push(text);
+            }
+            cursor = cursor.nextSibling;
+        }
+        return parts.join(' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function parseArtistForLyrico() {
+        const name = cleanText(document.querySelector('h1.artist_name_hdr'));
+        if (!name) throw new Error('当前页面未识别到 RYM 歌手标题。');
+        const fields = [];
+        for (const header of document.querySelectorAll('div.artist_info div.info_hdr')) {
+            const label = cleanText(header);
+            const value = extractAdjacentHeaderText(header);
+            if (label && value && !/^share$/i.test(label)) {
+                fields.push({ label, value });
+            }
+        }
+        const followersText = cleanText(document.querySelector('span.label_num_followers'))
+            .replace(/\s*followers\b/i, '')
+            .replace(/,/g, '')
+            .trim();
+        if (followersText) fields.push({ label: 'Followers', value: followersText });
+        return {
+            v: 1,
+            kind: 'artist',
+            sourceUrl: location.href.split('#')[0],
+            context: lyricoCtx || undefined,
+            name,
+            fields,
+        };
+    }
+
+    function parseAlbumForLyrico() {
+        const titleContainer = document.querySelector('div.album_title');
+        const rawLines = String(titleContainer?.innerText || titleContainer?.textContent || '')
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const title = rawLines[0] || cleanText(titleContainer?.querySelector('a')) || cleanText(document.querySelector('h1'));
+        if (!title) throw new Error('当前页面未识别到 RYM 专辑标题。');
+
+        const artistLink = document.querySelector('div.album_title a.artist[href], div.album_title a[href*="/artist/"], a.artist[href*="/artist/"]');
+        const byLine = rawLines.find((line) => /^by\s+/i.test(line));
+        const artist = cleanText(artistLink) || (byLine ? byLine.replace(/^by\s+/i, '').trim() : '');
+        const artistUrl = toAbsoluteRymUrl(artistLink?.getAttribute('href'));
+
+        const fields = [];
+        const addField = (label, value) => {
+            const l = plainText(label);
+            const v = plainText(value);
+            if (l && v && !/^share$/i.test(l) && !fields.some((f) => f.label === l)) {
+                fields.push({ label: l, value: v });
+            }
+        };
+
+        const priGenres = [...document.querySelectorAll('.release_pri_genres a.genre')].map(cleanText).filter(Boolean);
+        if (priGenres.length) addField('Primary Genres', priGenres.join(', '));
+        const secGenres = [...document.querySelectorAll('.release_sec_genres a.genre')].map(cleanText).filter(Boolean);
+        if (secGenres.length) addField('Secondary Genres', secGenres.join(', '));
+
+        for (const row of document.querySelectorAll('table.album_info tr')) {
+            const label = cleanText(row.querySelector('th'));
+            const value = cleanText(row.querySelector('td'));
+            if (label && value && !/^share$/i.test(label)) {
+                fields.push({ label, value });
+            }
+        }
+
+        const avgRatingText = cleanText(document.querySelector('.avg_rating, .page_section_main_info_music_rating_value_rating, [itemprop="ratingValue"]'));
+        const avgMatch = avgRatingText.match(/([0-5](?:\.\d{1,2})?)/);
+        const rymRating = avgMatch ? Number.parseFloat(avgMatch[1]) : null;
+        if (rymRating) addField('Rating', rymRating.toFixed(2));
+
+        const numRatingsRaw = cleanText(document.querySelector('.num_ratings, .page_section_main_info_music_rating_value_number, [itemprop="ratingCount"]'));
+        const numMatch = numRatingsRaw.replace(/,/g, '').match(/\d+/);
+        const rymRatingCount = numMatch ? Number.parseInt(numMatch[0], 10) : null;
+        if (rymRatingCount) addField('Ratings', `${rymRatingCount} ratings`);
+
+        let rymOverallRank = null;
+        const bodyRankText = cleanText(document.querySelector('table.album_info'));
+        const rankMatch = bodyRankText.match(/#([\d,]+)\s+overall/i);
+        if (rankMatch) rymOverallRank = Number.parseInt(rankMatch[1].replace(/,/g, ''), 10) || null;
+
+        const coverImg = document.querySelector('.coverart_img, img[alt*="cover" i], img[src*="snmc.io"], img[data-src*="snmc.io"]');
+        const artworkUrl = toAbsoluteRymUrl(coverUrl(coverImg));
+
+        const tracks = [];
+        document.querySelectorAll('ul#tracks li').forEach((item, index) => {
+            const trackTitle = cleanText(item.querySelector('.tracklist_title a.song[itemprop="name"], .tracklist_title a.song'))
+                || cleanText(item.querySelector('.tracklist_title'));
+            if (!trackTitle) return;
+            const trackLabel = cleanText(item.querySelector('.tracklist_num')) || String(index + 1);
+            const numericIdx = Number.parseInt(trackLabel, 10);
+            tracks.push({
+                index: Number.isFinite(numericIdx) ? numericIdx : null,
+                displayIndex: trackLabel,
+                title: trackTitle,
+                duration: cleanText(item.querySelector('.tracklist_duration')),
+                songUrl: toAbsoluteRymUrl(item.querySelector('a[href*="/song/"]')?.getAttribute('href')),
+                rawText: cleanText(item),
+            });
+        });
+
+        return {
+            v: 1,
+            kind: 'album',
+            sourceUrl: location.href.split('#')[0],
+            context: lyricoCtx || undefined,
+            title,
+            artist,
+            artistUrl,
+            artworkUrl,
+            rymRating,
+            rymRatingCount,
+            rymOverallRank,
+            fields,
+            tracks,
+        };
+    }
+
+    function parseSongForLyrico() {
+        const header = document.querySelector('.page_song_header_main_info');
+        if (!header) throw new Error('当前页面未识别到 RYM 歌曲信息。');
+        const title = cleanText(header.querySelector('h1 .ui_name_locale_original, h1 .ui_name_locale, h1'));
+        const artist = cleanText(header.querySelector('.page_song_header_info_artist a.artist .ui_name_locale_original, .page_song_header_info_artist a.artist .ui_name_locale, .page_song_header_info_artist a.artist'));
+        const albumTitle = cleanText(header.querySelector('.page_song_header_info_rest a.album'));
+
+        const fields = [];
+        const addField = (label, value) => {
+            if (label && value && !fields.some((f) => f.label === label)) {
+                fields.push({ label, value });
+            }
+        };
+        const priGenres = [...header.querySelectorAll('.page_song_header_info_genre_item_primary a.genre')].map(cleanText).filter(Boolean);
+        if (priGenres.length) addField('Primary Genres', priGenres.join(', '));
+        const secGenres = [...header.querySelectorAll('.page_song_header_info_genre_item_secondary a.genre')].map(cleanText).filter(Boolean);
+        if (secGenres.length) addField('Secondary Genres', secGenres.join(', '));
+
+        for (const node of header.querySelectorAll('.page_song_header_info_rest .pipe_separated')) {
+            const text = cleanText(node);
+            if (/^song$/i.test(text)) addField('Category', 'Song');
+            else if (/^released\s+/i.test(text)) addField('Released', text.replace(/^released\s+/i, '').trim());
+            else if (/^ranked\s+/i.test(text)) addField('Ranked', text.replace(/^ranked\s+/i, '').trim());
+        }
+        let trackLabel = '';
+        let trackIndex = null;
+        for (const restNode of header.querySelectorAll('.page_song_header_info_rest')) {
+            const text = cleanText(restNode);
+            if (/^track\s+/i.test(text) && /\s+on\s+/i.test(text)) {
+                trackLabel = text.split(/\s+on\s+/i)[0].trim();
+                addField('Track', trackLabel);
+                const num = Number.parseInt(trackLabel.replace(/\D+/g, ''), 10);
+                if (Number.isFinite(num)) trackIndex = num;
+                break;
+            }
+        }
+
+        const ratingEl = document.querySelector('.page_section_main_info_music_rating_value_rating, .release_rating, [class*="rating_value_rating"], [itemprop="ratingValue"]');
+        const ratingRaw = (ratingEl?.getAttribute('content') || cleanText(ratingEl)).replace(/rating/gi, '').trim();
+        const rMatch = ratingRaw.match(/([0-5](?:\.\d{1,2})?)/);
+        const rymRating = rMatch ? Number.parseFloat(rMatch[1]) : null;
+        if (rymRating) addField('Rating', rymRating.toFixed(2));
+
+        const ratingsEl = document.querySelector('.page_section_main_info_music_rating_value_number, [class*="rating_value_number"], [itemprop="ratingCount"]');
+        const ratingsRaw = (ratingsEl?.getAttribute('content') || cleanText(ratingsEl)).replace(/,/g, '').trim();
+        const cntMatch = ratingsRaw.match(/\d+/);
+        const rymRatingCount = cntMatch ? Number.parseInt(cntMatch[0], 10) : null;
+        if (rymRatingCount) addField('Ratings', `${rymRatingCount} ratings`);
+
+        const coverImg = document.querySelector('.page_song_header_art img, .coverart_img, img[src*="snmc.io"], img[data-src*="snmc.io"]');
+        const artworkUrl = toAbsoluteRymUrl(coverUrl(coverImg));
+
+        return {
+            v: 1,
+            kind: 'song',
+            sourceUrl: location.href.split('#')[0],
+            context: lyricoCtx || undefined,
+            title,
+            artist,
+            albumTitle,
+            artworkUrl,
+            rymRating,
+            rymRatingCount,
+            trackIndex,
+            trackLabel,
+            fields,
+        };
+    }
+
+    function parseChartForLyrico(rows) {
+        const list = Array.isArray(rows) && rows.length ? rows : visibleRows();
+        if (!list.length) throw new Error('当前列表没有可回传的条目。');
+        const listKind = activeList?.kind === 'albums' || /\/charts\/.*\/album\b/i.test(location.pathname)
+            ? 'albums'
+            : 'songs';
+        const heading = cleanText(document.querySelector('#page_charts_section_charts_header h1, h1')) || activeList?.display || 'RYM Chart';
+        const entries = list.map((row) => {
+            const d = row.data;
+            return {
+                rank: d.rank || 0,
+                title: d.title || '',
+                artist: d.artist || '',
+                year: d.year ? String(d.year) : '',
+                releaseDate: d.releaseDate || '',
+                releaseType: d.releaseType || '',
+                rating: d.rating ? d.rating.toFixed(2) : '',
+                ratings: d.ratings ? String(d.ratings) : '',
+                genres: Array.isArray(d.genres) ? d.genres.join('; ') : '',
+                url: toAbsoluteRymUrl(d.url),
+                cover: toAbsoluteRymUrl(d.cover),
+            };
+        });
+        return {
+            v: 1,
+            kind: 'chart',
+            sourceUrl: location.href.split('#')[0],
+            sourceName: heading,
+            listKind,
+            chartType: listKind === 'albums' ? 'album' : 'song',
+            context: lyricoCtx || undefined,
+            entries,
+        };
+    }
+
+    async function deflateRawBase64Url(text) {
+        if (typeof CompressionStream === 'undefined') return null;
+        const stream = new Blob([new TextEncoder().encode(text)])
+            .stream()
+            .pipeThrough(new CompressionStream('deflate-raw'));
+        const buffer = await new Response(stream).arrayBuffer();
+        return toBase64Url(new Uint8Array(buffer));
+    }
+
+    async function sendToLyrico(payload) {
+        const jsonText = JSON.stringify(payload);
+        let uri = '';
+        try {
+            const compressed = await deflateRawBase64Url(jsonText);
+            if (compressed) uri = `${LYRICO_CALLBACK_URL}?z=${encodeURIComponent(compressed)}`;
+        } catch { /* fallback below */ }
+
+        if (!uri) {
+            const plainB64 = toBase64Url(new TextEncoder().encode(jsonText));
+            uri = `${LYRICO_CALLBACK_URL}?payload=${encodeURIComponent(plainB64)}`;
+        }
+
+        if (uri.length > LYRICO_MAX_URI_LEN) {
+            const ok = await copyText(`${LYRICO_CLIPBOARD_PREFIX}${jsonText}`);
+            if (!ok) {
+                flash('数据较大且剪贴板写入失败，请尝试缩小筛选范围或使用导出文件。');
+                return;
+            }
+            uri = `${LYRICO_CALLBACK_URL}?source=clipboard`;
+        }
+        flash('正在将解析结果回传给 Lyrico…');
+        location.href = uri;
+    }
+
+    async function handleLyricoParseClick() {
+        const kind = detectLyricoPageKind();
+        try {
+            if (kind === 'artist') {
+                await sendToLyrico(parseArtistForLyrico());
+            } else if (kind === 'album') {
+                await sendToLyrico(parseAlbumForLyrico());
+            } else if (kind === 'song') {
+                await sendToLyrico(parseSongForLyrico());
+            } else if (kind === 'chart') {
+                if (!state.rows.length) scan();
+                await sendToLyrico(parseChartForLyrico(visibleRows()));
+            } else {
+                alert('请先在页面中打开具体的歌手（/artist/）、专辑（/release/）、歌曲（/song/）或榜单（/charts/）页面，再点击「回传 Lyrico」。');
+            }
+        } catch (error) {
+            alert(error?.message || '解析当前 RYM 页面失败。');
+        }
+    }
+
+    function lyricoKindLabel(kind) {
+        if (kind === 'artist') return '歌手页';
+        if (kind === 'album') return '专辑页';
+        if (kind === 'song') return '歌曲页';
+        if (kind === 'chart') return '列表页';
+        return '搜索页';
+    }
+
+    function refreshLyricoPill() {
+        const kind = detectLyricoPageKind();
+        const shouldShow = Boolean(lyricoCtx || kind === 'artist' || kind === 'album' || kind === 'song');
+        if (!shouldShow) {
+            if (lyricoPill) {
+                lyricoPill.remove();
+                lyricoPill = null;
+            }
+            return;
+        }
+        if (!lyricoPill) {
+            lyricoPill = element('div', '', 'rymtk-ui rymtk-lyrico-pill');
+            const meta = element('span', '', 'rymtk-lyrico-meta');
+            const sendBtn = button('回传 Lyrico', () => handleLyricoParseClick(), 'rymtk-lyrico-send');
+            const closeBtn = button('×', () => {
+                if (lyricoCtx) {
+                    clearLyricoContext();
+                } else {
+                    lyricoPill?.remove();
+                    lyricoPill = null;
+                }
+            }, 'rymtk-lyrico-close');
+            closeBtn.setAttribute('aria-label', '关闭 Lyrico 浮动条');
+            lyricoPill.append(meta, sendBtn, closeBtn);
+            document.body.append(lyricoPill);
+        }
+        const metaNode = lyricoPill.querySelector('.rymtk-lyrico-meta');
+        const sendNode = lyricoPill.querySelector('.rymtk-lyrico-send');
+        const kindText = lyricoKindLabel(kind);
+        if (lyricoCtx && (lyricoCtx.title || lyricoCtx.artist || lyricoCtx.album)) {
+            const targetText = [lyricoCtx.title || lyricoCtx.album, lyricoCtx.artist].filter(Boolean).join(' - ');
+            metaNode.textContent = `${kindText} · ${targetText}`;
+        } else {
+            metaNode.textContent = `Lyrico · ${kindText}`;
+        }
+        sendNode.textContent = kind === 'search' ? '打开条目后点此回传' : '解析回传 Lyrico';
     }
 
     // #endregion
@@ -2915,10 +3362,11 @@
 
     function mount() {
         addStyle();
+        lyricoCtx = readLyricoContext();
         // 去广告是全站功能，默认开启。
         document.body.classList.toggle('rymtk-noads', loadSettings().noAds !== false);
         // 只要页面上有成组的歌曲 / 专辑列表（榜单、歌手页、歌单、流派页、
-        // 搜索结果……），就挂载工具面板；否则只保留全站去广告。
+        // 搜索结果……），就挂载工具面板；否则保留去广告与 Lyrico 单页解析浮动条。
         state.lists = detectLists();
         if (state.lists.length || IS_CHART_PAGE) {
             if (!state.lists.length) {
@@ -2931,12 +3379,20 @@
             setTimeout(() => {
                 state.lists = detectLists();
                 if (state.lists.length) startToolkit();
+                refreshLyricoPill();
             }, 2000);
         }
+        refreshLyricoPill();
         observeAds();
         cleanupAds();
-        setTimeout(cleanupAds, 1500);
-        setTimeout(cleanupAds, 4000);
+        setTimeout(() => {
+            cleanupAds();
+            refreshLyricoPill();
+        }, 1500);
+        setTimeout(() => {
+            cleanupAds();
+            refreshLyricoPill();
+        }, 4000);
     }
 
     function startToolkit() {
