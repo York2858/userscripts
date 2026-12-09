@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.95
+// @version      1.2.7.96
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.95";
+    const scriptVer = "v1.2.7.96";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -5787,22 +5787,20 @@
 
     function getQuickReplyReturnUrl(reply) {
         const current = new URL(location.href);
-        if (getPostPageTid(current) !== reply.searchParams.get("tid")) return null;
-        const pid = reply.searchParams.get("repquote") || reply.searchParams.get("reppost");
-        const posts = getPostContainers(document);
-        const post = posts.find(item => getPostPid(item) === pid && reply.searchParams.has("repquote")) ||
-            posts.find(item => item.getBoundingClientRect().bottom > 0);
-        const appended = post?.closest("[data-bgsh-post-page]")?.dataset.bgshPostPage;
-        if (appended) {
-            current.pathname = "/forum.php";
-            current.searchParams.set("mod", "viewthread");
-            current.searchParams.set("tid", reply.searchParams.get("tid"));
-            current.searchParams.set("page", appended);
-            current.searchParams.delete("pid");
+        const tid = getPostPageTid(current);
+        if (!tid || reply.origin !== current.origin || tid !== reply.searchParams.get("tid")) return null;
+        return getFirstThreadPageUrl(current, tid, isMobileForumLayout() ? "2" : current.searchParams.get("mobile"));
+    }
+
+    function getFirstThreadPageUrl(thread, tid, mobile) {
+        const firstPage = new URL("/forum.php", thread);
+        firstPage.search = new URLSearchParams({ mod: "viewthread", tid, page: "1" });
+        for (const name of ["authorid", "ordertype", "modthreadkey"]) {
+            const value = thread.searchParams.get(name);
+            if (value) firstPage.searchParams.set(name, value);
         }
-        if (isMobileForumLayout()) current.searchParams.set("mobile", "2");
-        if (post && /^\d+$/.test(getPostPid(post))) current.hash = "#pid" + getPostPid(post);
-        return current;
+        if (mobile === "2" || mobile === "no") firstPage.searchParams.set("mobile", mobile);
+        return firstPage;
     }
 
     function readQuickReplyReturn() {
@@ -5821,40 +5819,41 @@
         const tid = getPostPageTid(page);
         const pending = tid && readQuickReplyReturn();
         if (!pending || pending.tid !== tid) return false;
+        if (!getThreadPostList(document)) return false;
         saveQuickReplyReturn(null);
-        if (!pending.submitted || Date.now() - pending.at > 10 * 60 * 1000) return false;
-        let target;
-        try { target = new URL(pending.url); } catch { return false; }
-        if (target.origin !== page.origin || getPostPageTid(target) !== tid ||
-            getThreadPageNumber(target) <= 1 || getThreadPageNumber(page) > 1) return false;
-        const newPid = page.hash.match(/^#(?:pid|post_)(\d+)$/)?.[1] || page.searchParams.get("pid");
-        if (/^\d+$/.test(newPid || "") &&
-            (document.getElementById("pid" + newPid) || document.getElementById("post_" + newPid))) return false;
+        if (!pending.submitted || Date.now() - pending.at > 10 * 60 * 1000 ||
+            performance.getEntriesByType("navigation")[0]?.type === "back_forward") return false;
+        let stored;
+        try { stored = new URL(pending.url); } catch { return false; }
+        if (stored.origin !== page.origin || getPostPageTid(stored) !== tid) return false;
+        const target = getFirstThreadPageUrl(stored, tid, stored.searchParams.get("mobile"));
+        if (getThreadPageNumber(page) === 1 && !page.hash &&
+            !["pid", "rpid", "goto"].some(name => page.searchParams.has(name)) &&
+            ["authorid", "ordertype", "modthreadkey"].every(name => page.searchParams.get(name) === target.searchParams.get(name))) return false;
         location.replace(target.href);
         return true;
     }
 
-    function prepareQuickReplyForm(form, pending, submitted = false) {
+    function markQuickReplySubmitted(form) {
+        const pending = readQuickReplyReturn();
         if (!pending || Date.now() - pending.at > 10 * 60 * 1000 || !(form instanceof HTMLFormElement)) return;
         const action = new URL(form.getAttribute("action") || location.href, location.href);
         if (action.origin !== location.origin || action.pathname !== "/forum.php" ||
             action.searchParams.get("mod") !== "post" || action.searchParams.get("action") !== "reply" ||
             (action.searchParams.get("tid") || form.elements.namedItem("tid")?.value) !== pending.tid) return;
-        action.searchParams.set("page", String(getThreadPageNumber(new URL(pending.url))));
-        form.setAttribute("action", action.href);
-        if (submitted) saveQuickReplyReturn({ ...pending, submitted: true, at: Date.now() });
+        saveQuickReplyReturn({ ...pending, submitted: true, at: Date.now() });
     }
 
     function trackQuickReplySubmission(event) {
         if (event.type === "submit") {
-            prepareQuickReplyForm(event.target, readQuickReplyReturn(), true);
+            markQuickReplySubmitted(event.target);
             return;
         }
         const control = event.target.closest?.("#postsubmit, button.formdialog, a.formdialog, input.formdialog, " +
             "button[type='submit'], input[type='submit'], button:not([type])");
         if (control && !control.disabled && control.getAttribute("disable") !== "true" &&
             control.getAttribute("aria-disabled") !== "true") {
-            prepareQuickReplyForm(control.form || control.closest("form"), readQuickReplyReturn(), true);
+            markQuickReplySubmitted(control.form || control.closest("form"));
         }
     }
 
@@ -5873,7 +5872,6 @@
         if (name === "reply") {
             const target = getQuickReplyReturnUrl(url);
             if (target) {
-                url.searchParams.set("page", String(getThreadPageNumber(target)));
                 saveQuickReplyReturn({ tid: getPostPageTid(target), url: target.href, at: Date.now() });
                 if (!mobile && typeof window.showWindow === "function") {
                     watchQuickReplySubmission();
@@ -5896,7 +5894,6 @@
         const pending = readQuickReplyReturn();
         if (pending?.tid === url.searchParams.get("tid")) {
             watchQuickReplySubmission();
-            document.querySelectorAll("form#postform, form[action*='action=reply']").forEach(form => prepareQuickReplyForm(form, pending));
         }
         if (url.hash !== quickReplyHash) return;
         const fillDraft = function() {
@@ -8820,7 +8817,7 @@
             return getOtherListContainer(div);
         }
 
-        function appendContent(container, newContent, pageUrl) {
+        function appendContent(container, newContent) {
             if (!container || !newContent) return false;
 
             rememberExistingItems(container);
@@ -8841,7 +8838,6 @@
                     continue;
                 }
                 if (pageName === "isPostPage") {
-                    clone.dataset.bgshPostPage = String(getThreadPageNumber(new URL(pageUrl, location.href)));
                     preparePostImagesForLazyLoad(clone, true);
                 }
                 if (pageName === "isForumDisplayPage") boardRowLoadedAt.set(clone, loadedAt);
@@ -9091,7 +9087,7 @@
                     }
                 }
 
-                const added = appendContent(container, newContent, url);
+                const added = appendContent(container, newContent);
                 if (added) {
                     loadedPageCount++;
                     console.log("[98T] 追加了", newContent.children.length, "个项目");
