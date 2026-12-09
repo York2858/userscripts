@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.96
+// @version      1.2.7.97
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.96";
+    const scriptVer = "v1.2.7.97";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -5779,6 +5779,8 @@
 
     const quickReplyHash = "#bgsh-quick-reply";
     const quickReplyReturnKey = "bgshQuickReplyReturn";
+    let quickReplyConfirmationObserver;
+    let quickReplyConfirmationTimer;
 
     function getThreadPageNumber(url) {
         const page = url.searchParams.get("page") || url.pathname.match(/^\/thread-\d+-(\d+)-\d+\.html$/i)?.[1];
@@ -5795,7 +5797,7 @@
     function getFirstThreadPageUrl(thread, tid, mobile) {
         const firstPage = new URL("/forum.php", thread);
         firstPage.search = new URLSearchParams({ mod: "viewthread", tid, page: "1" });
-        for (const name of ["authorid", "ordertype", "modthreadkey"]) {
+        for (const name of ["authorid", "ordertype", "modthreadkey", "_dsign"]) {
             const value = thread.searchParams.get(name);
             if (value) firstPage.searchParams.set(name, value);
         }
@@ -5815,6 +5817,13 @@
         } catch { /* 原站仍可正常提交。 */ }
     }
 
+    function getPendingQuickReplyDestination(pending, origin) {
+        let stored;
+        try { stored = new URL(pending.url); } catch { return null; }
+        if (stored.origin !== origin || getPostPageTid(stored) !== pending.tid) return null;
+        return getFirstThreadPageUrl(stored, pending.tid, stored.searchParams.get("mobile"));
+    }
+
     function restoreQuickReplyReturn(page) {
         const tid = getPostPageTid(page);
         const pending = tid && readQuickReplyReturn();
@@ -5823,15 +5832,45 @@
         saveQuickReplyReturn(null);
         if (!pending.submitted || Date.now() - pending.at > 10 * 60 * 1000 ||
             performance.getEntriesByType("navigation")[0]?.type === "back_forward") return false;
-        let stored;
-        try { stored = new URL(pending.url); } catch { return false; }
-        if (stored.origin !== page.origin || getPostPageTid(stored) !== tid) return false;
-        const target = getFirstThreadPageUrl(stored, tid, stored.searchParams.get("mobile"));
+        const target = getPendingQuickReplyDestination(pending, page.origin);
+        if (!target) return false;
         if (getThreadPageNumber(page) === 1 && !page.hash &&
             !["pid", "rpid", "goto"].some(name => page.searchParams.has(name)) &&
             ["authorid", "ordertype", "modthreadkey"].every(name => page.searchParams.get(name) === target.searchParams.get(name))) return false;
         location.replace(target.href);
         return true;
+    }
+
+    function watchQuickReplyConfirmation(pending) {
+        const target = getPendingQuickReplyDestination(pending, location.origin);
+        if (!target) return;
+        const stop = () => {
+            quickReplyConfirmationObserver?.disconnect();
+            clearTimeout(quickReplyConfirmationTimer);
+        };
+        stop();
+        // Discuz 的 AJAX 回复可能只更新提示层，收到明确的成功提示后也应返回首页。
+        const selector = "#messagetext, #succeedmessage, .alert_right";
+        const confirmed = node => {
+            const element = node.nodeType === 1 ? node : node.parentElement;
+            if (!element?.isConnected) return false;
+            const container = element.closest(selector);
+            const notices = container ? [container] : element.querySelectorAll(selector);
+            return Array.from(notices).some(notice => /^(?:非常感谢[，,]\s*)?(?:回复|回帖)(?:发布|发表)?成功(?:[\s，。！,!]|$)/
+                .test(notice.textContent.trim()));
+        };
+        const observer = new MutationObserver(records => {
+            if (!records.some(record => record.type === "characterData" ? confirmed(record.target) :
+                Array.from(record.addedNodes).some(confirmed))) return;
+            const latest = readQuickReplyReturn();
+            stop();
+            if (!latest?.submitted || latest.tid !== pending.tid || latest.at !== pending.at) return;
+            saveQuickReplyReturn(null);
+            location.replace(target.href);
+        });
+        quickReplyConfirmationObserver = observer;
+        observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+        quickReplyConfirmationTimer = setTimeout(stop, 45000);
     }
 
     function markQuickReplySubmitted(form) {
@@ -5841,7 +5880,9 @@
         if (action.origin !== location.origin || action.pathname !== "/forum.php" ||
             action.searchParams.get("mod") !== "post" || action.searchParams.get("action") !== "reply" ||
             (action.searchParams.get("tid") || form.elements.namedItem("tid")?.value) !== pending.tid) return;
-        saveQuickReplyReturn({ ...pending, submitted: true, at: Date.now() });
+        const submitted = { ...pending, submitted: true, at: Date.now() };
+        saveQuickReplyReturn(submitted);
+        watchQuickReplyConfirmation(submitted);
     }
 
     function trackQuickReplySubmission(event) {
