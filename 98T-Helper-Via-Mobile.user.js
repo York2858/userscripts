@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.94
+// @version      1.2.7.95
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.94";
+    const scriptVer = "v1.2.7.95";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -3262,7 +3262,7 @@
     const threadContentSelector = '[id^="postmessage_"], .t_f, .pcb, .message, .postcontent, .postlist .n5-bbsnr, .pattl, .attachlist';
 
     function resolveThreadImageURL(raw, base) {
-        const value = raw?.trim();
+        const value = typeof raw === "string" ? raw.trim() : "";
         if (!value || /^(?:#.*|\/|0|1|true|false|none|null|undefined)$/i.test(value)) return "";
         let url;
         try { url = new URL(value, base); } catch { return ""; }
@@ -3287,13 +3287,120 @@
         });
     }
 
-    function collectThreadPreviewImages(doc, base, limit = 12) {
-        const images = new Set();
+    const previewImageLimit = 20;
+    const previewCacheLifetime = 7 * 86400000;
+    const emptyPreviewLifetime = 6 * 3600000;
+    const previewTopicLimit = 200;
+    const activePreviewRequests = new Map();
+    const pendingPreviewWrites = new Map();
+    const externalPreviewImages = new Set();
+    const externalPreviewQueue = [];
+    const previewImageCacheWork = new Map();
+    let runningExternalPreviewImages = 0;
+    let previewStore, previewWriteTimer;
+
+    function readThreadPreviewEntries(key) {
+        const entries = getJSONValue(key, {});
+        return entries && typeof entries === "object" && !Array.isArray(entries) ? entries : {};
+    }
+
+    function getPreviewStore() {
+        if (previewStore) return previewStore;
+        const key = "bgshPreviewV2:" + location.host + ":" + (getUserId() || "guest");
+        return previewStore = { key, entries: readThreadPreviewEntries(key), previous: null };
+    }
+
+    function getPreviewThreadId(url) {
+        const tid = getPostPageTid(url) || (url.pathname === "/forum.php" &&
+            url.searchParams.get("mod") === "redirect" && url.searchParams.get("goto") === "findpost" &&
+            (url.searchParams.get("ptid") || url.searchParams.get("tid")));
+        return /^[1-9]\d*$/.test(tid || "") ? tid : "";
+    }
+
+    function getPreviewTopicKey(source) {
+        let url;
+        try { url = new URL(source, location.href); } catch { return ""; }
+        const tid = getPreviewThreadId(url);
+        const pid = url.searchParams.get("mod") === "redirect" ? url.searchParams.get("pid") : "";
+        return tid ? url.host + ":" + tid + (/^[1-9]\d*$/.test(pid || "") ? ":post:" + pid : "") : "";
+    }
+
+    function getCachedThreadPreview(key) {
+        if (!key) return null;
+        const store = getPreviewStore();
+        let entry = store.entries[key];
+        const legacyTid = key.startsWith(location.host + ":") ? key.slice(location.host.length + 1) : "";
+        if (!entry && /^\d+$/.test(legacyTid) && getUserId()) {
+            store.previous ??= getJSONValue("bgsh_preview_cache", {});
+            const legacy = store.previous?.[legacyTid];
+            if (Array.isArray(legacy?.imgs) && Date.now() - legacy.ts < 86400000) {
+                const imgs = uniquePreviewUrls(legacy.imgs.map(url => resolveThreadImageURL(url, location.href))).slice(0, previewImageLimit);
+                if (imgs.length) entry = { imgs, failed: [], ts: legacy.ts, legacyLimit: legacy.limit || imgs.length };
+            }
+        }
+        const lifetime = entry?.imgs?.length ? previewCacheLifetime : emptyPreviewLifetime;
+        return Array.isArray(entry?.imgs) && Date.now() - entry.ts < lifetime ? entry : null;
+    }
+
+    function getWorkingPreviewUrls(entry) {
+        return entry.imgs.filter(url => !entry.failed?.includes(url));
+    }
+
+    function needsThreadPreviewRefresh(entry, limit) {
+        if (entry?.retryAfter > Date.now()) return false;
+        return !entry || (entry.legacyLimit < limit && entry.imgs.length >= entry.legacyLimit) ||
+            getWorkingPreviewUrls(entry).length < Math.min(limit, entry.imgs.length);
+    }
+
+    function previewImageCacheName(topic) {
+        return getPreviewStore().key + ":images:" + topic;
+    }
+
+    function flushThreadPreviewCache() {
+        clearTimeout(previewWriteTimer);
+        if (!pendingPreviewWrites.size) return;
+        const store = getPreviewStore();
+        const latest = readThreadPreviewEntries(store.key);
+        for (const [key, entry] of pendingPreviewWrites) latest[key] = entry;
+        const keys = Object.keys(latest).sort((a, b) => (latest[b]?.ts || 0) - (latest[a]?.ts || 0));
+        const replyKey = key => /:(?:post:\d+|author)$/.test(key);
+        const evicted = [...keys.filter(key => !replyKey(key)).slice(previewTopicLimit),
+            ...keys.filter(replyKey).slice(previewTopicLimit)];
+        for (const key of evicted) {
+            delete latest[key];
+            if (window.caches) {
+                const name = previewImageCacheName(key);
+                queuePreviewImageCacheWork(name, () => window.caches.delete(name));
+            }
+        }
+        try {
+            GM_setValue(store.key, JSON.stringify(latest));
+            store.entries = latest;
+            pendingPreviewWrites.clear();
+        } catch (error) { debugLog("预览缓存保存失败", error); }
+    }
+
+    function storeThreadPreview(key, entry) {
+        if (!key) return;
+        getPreviewStore().entries[key] = entry;
+        pendingPreviewWrites.set(key, entry);
+        clearTimeout(previewWriteTimer);
+        previewWriteTimer = setTimeout(flushThreadPreviewCache, 250);
+    }
+
+    window.addEventListener("pagehide", flushThreadPreviewCache);
+
+    function collectThreadPreviewImages(doc, base, limit = previewImageLimit) {
+        const images = new Map();
         const sourceAttributes = ['zoomfile', 'file', 'data-original', 'data-src', 'data-lazy-src', 'data-url', 'data-bgsh-lazy-src'];
+        const addImage = url => {
+            const key = previewImageKey(url);
+            if (!images.has(key)) images.set(key, url);
+        };
         const addSource = raw => {
             const url = resolveThreadImageURL(raw, base);
             if (!url) return false;
-            images.add(url);
+            addImage(url);
             return true;
         };
         const roots = doc.querySelectorAll(threadContentSelector);
@@ -3306,45 +3413,212 @@
                 sources.push(...readThreadImageSrcsets(node), node.getAttribute('src'));
                 if (!sources.some(addSource)) {
                     const linkedImage = getImageLinkURL(node.closest('a[href]'), base);
-                    if (linkedImage) images.add(linkedImage);
+                    if (linkedImage) addImage(linkedImage);
                 }
             } else if (!node.querySelector('img')) {
                 const linkedImage = getImageLinkURL(node, base);
-                if (linkedImage) images.add(linkedImage);
+                if (linkedImage) addImage(linkedImage);
             }
             if (images.size >= limit) break;
         }
-        return [...images];
+        return [...images.values()];
+    }
+
+    function getThreadPreviewResult(doc, base) {
+        if (doc.querySelector("#messagetext, .alert_error") ||
+            (!doc.querySelector('[id^="postmessage_"], #postlist .t_f, .postlist .message, .postcontent') &&
+                !getPostContainers(doc).length)) return null;
+        const imgs = collectThreadPreviewImages(doc, base);
+        if (!imgs.length && (doc.querySelector(".locked, .attach_nopermission, .nopermission, .alert_info") ||
+            /回复后可见|购买后.{0,8}可见|仅楼主可见|过于?频繁|间隔[^。\n]*秒|请稍后|尚未登录|请先登录|没有权限/.test(doc.body.textContent))) return null;
+        return { imgs, failed: [], ts: Date.now() };
+    }
+
+    function retryThreadPreviewResult(result, previous) {
+        if (previous?.failed?.length) result.retryAfter = Date.now() + 5 * 60000;
+        return result;
+    }
+
+    function requestThreadPreview(source, forceReload = false) {
+        const key = getPreviewTopicKey(source);
+        const cached = getCachedThreadPreview(key);
+        if (!forceReload && cached && !cached.failed?.length) return Promise.resolve(cached);
+        if (key && activePreviewRequests.has(key)) return activePreviewRequests.get(key);
+        const request = (async () => {
+            try {
+                const url = new URL(source, location.href);
+                if (url.origin === location.origin && isMobileForumLayout()) url.searchParams.set("mobile", "2");
+                const response = await fetchWithTimeout(url.href, {}, 8000);
+                const base = new URL(response.url || url.href);
+                if (base.origin !== url.origin || !getPostPageTid(base) || getPostPageTid(base) !== getPreviewThreadId(url)) return null;
+                const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+                const result = getThreadPreviewResult(doc, base.href);
+                if (result) storeThreadPreview(key, retryThreadPreviewResult(result, cached));
+                return result;
+            } catch (error) {
+                debugLog("帖子预览读取失败", error);
+                return null;
+            } finally { if (key) activePreviewRequests.delete(key); }
+        })();
+        if (key) activePreviewRequests.set(key, request);
+        return request;
+    }
+
+    function recordThreadPreviewImage(topic, url, success) {
+        const entry = getCachedThreadPreview(topic);
+        if (!entry?.imgs.includes(url)) return;
+        const failed = entry.failed || [];
+        if (failed.includes(url) === !success) return;
+        storeThreadPreview(topic, { ...entry, failed: success ? failed.filter(item => item !== url) : [...failed, url] });
+    }
+
+    function queuePreviewImageCacheWork(name, operation) {
+        const pending = (previewImageCacheWork.get(name) || Promise.resolve()).then(operation).catch(() => {});
+        previewImageCacheWork.set(name, pending);
+        pending.then(() => { if (previewImageCacheWork.get(name) === pending) previewImageCacheWork.delete(name); });
+    }
+
+    function storePreviewImageBlob(cache, name, key, blob) {
+        if (!blob?.size) return;
+        queuePreviewImageCacheWork(name, async () => {
+            await cache.put(key, new Response(blob));
+            const keys = await cache.keys();
+            await Promise.all(keys.slice(0, Math.max(0, keys.length - previewImageLimit)).map(item => cache.delete(item)));
+        });
+    }
+
+    function drainExternalPreviewImages() {
+        while (runningExternalPreviewImages < 3 && externalPreviewQueue.length) {
+            runningExternalPreviewImages++;
+            externalPreviewQueue.shift()();
+        }
+    }
+
+    function cacheExternalPreviewImage(cache, name, key, url) {
+        const job = name + "\n" + url;
+        if (typeof GM_xmlhttpRequest !== "function" || new URL(url).origin === location.origin ||
+            externalPreviewImages.has(job) || externalPreviewImages.size >= 60) return;
+        externalPreviewImages.add(job);
+        externalPreviewQueue.push(() => {
+            const timeout = setTimeout(finish, 6500);
+            function finish() {
+                if (!externalPreviewImages.delete(job)) return;
+                clearTimeout(timeout);
+                runningExternalPreviewImages--;
+                drainExternalPreviewImages();
+            }
+            const sizeLimit = 2 * 1024 * 1024;
+            let request;
+            try {
+                request = GM_xmlhttpRequest({
+                    method: "GET", url, responseType: "arraybuffer", anonymous: true, timeout: 6000,
+                    onprogress: event => {
+                        if (event.loaded > sizeLimit && typeof request?.abort === "function") {
+                            request.abort();
+                            finish();
+                        }
+                    },
+                    onload: response => {
+                        if (!externalPreviewImages.has(job)) return;
+                        const type = String(response.responseHeaders || "").match(/^content-type:\s*(image\/[\w.+-]+)/im)?.[1]?.toLowerCase();
+                        const bytes = response.response;
+                        if (response.status >= 200 && response.status < 300 && type &&
+                            type !== "image/svg+xml" && bytes?.byteLength > 0 && bytes.byteLength <= sizeLimit) {
+                            storePreviewImageBlob(cache, name, key, new Blob([bytes], { type }));
+                        }
+                        finish();
+                    },
+                    onerror: finish, ontimeout: finish, onabort: finish
+                });
+            } catch { finish(); }
+        });
+        drainExternalPreviewImages();
+    }
+
+    function setThreadPreviewImage(img, url, topic, onLoad, onError) {
+        if (!topic || !window.caches) {
+            const loaded = () => {
+                img.removeEventListener("error", failed);
+                recordThreadPreviewImage(topic, url, true);
+                onLoad?.();
+            };
+            const failed = () => {
+                img.removeEventListener("load", loaded);
+                recordThreadPreviewImage(topic, url, false);
+                onError?.();
+            };
+            img.addEventListener("load", loaded, { once: true });
+            img.addEventListener("error", failed, { once: true });
+            img.src = url;
+            return;
+        }
+        const cacheName = previewImageCacheName(topic);
+        const resolved = new URL(url, location.href).href;
+        const cacheKey = location.origin + "/.bgsh-preview-image?url=" + encodeURIComponent(resolved);
+        const originalLoading = img.loading;
+        let cache, objectUrl;
+        const assign = (src, cached) => {
+            if (cached) img.loading = "eager";
+            img.addEventListener("load", loaded, { once: true });
+            img.addEventListener("error", failed, { once: true });
+            img.src = src;
+            function loaded() {
+                img.removeEventListener("error", failed);
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+                if (!cached && cache && img.naturalWidth && img.naturalHeight) {
+                    try {
+                        const canvas = document.createElement("canvas");
+                        const scale = Math.min(1, 720 / Math.max(img.naturalWidth, img.naturalHeight));
+                        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+                        canvas.toBlob(blob => storePreviewImageBlob(cache, cacheName, cacheKey, blob), "image/webp", 0.85);
+                    } catch { cacheExternalPreviewImage(cache, cacheName, cacheKey, resolved); }
+                }
+                recordThreadPreviewImage(topic, url, true);
+                onLoad?.();
+            }
+            function failed() {
+                img.removeEventListener("load", loaded);
+                if (cached) {
+                    URL.revokeObjectURL(objectUrl);
+                    objectUrl = undefined;
+                    img.loading = originalLoading;
+                    cache.delete(cacheKey).catch(() => {});
+                    assign(url, false);
+                    return;
+                }
+                recordThreadPreviewImage(topic, url, false);
+                onError?.();
+            }
+        };
+        window.caches.open(cacheName).then(async opened => {
+            cache = opened;
+            const response = await cache.match(cacheKey);
+            if (!img.isConnected) return;
+            if (!response) return assign(url, false);
+            const blob = await response.blob();
+            if (!img.isConnected) return;
+            objectUrl = URL.createObjectURL(blob);
+            assign(objectUrl, true);
+        }).catch(() => assign(url, false));
     }
 
     // ===== 收藏夹图片预览 =====
-    async function fetchFavoritePreview(data, limit, forceReload) {
+    async function fetchFavoritePreview(data, forceReload) {
         const source = normalizeURL(data?.url);
         if (!source) return null;
-        const tid = getFavoriteTid(data);
-        const cached = getJSONValue("bgsh_preview_cache", {})[tid];
-        if (!forceReload && Array.isArray(cached?.imgs) && cached.imgs.length &&
-            ((cached.limit || 3) >= limit || cached.imgs.length >= limit)) {
-            return cached.imgs;
+        const cached = getCachedThreadPreview(getPreviewTopicKey(source));
+        if (!forceReload && !needsThreadPreviewRefresh(cached, getPreviewFetchCount(previewCount))) {
+            const working = getWorkingPreviewUrls(cached);
+            return working.length || !cached.imgs.length ? working : null;
         }
-        try {
-            const url = new URL(source);
-            if (url.origin === location.origin && isMobileForumLayout()) url.searchParams.set("mobile", "2");
-            const response = await fetchWithTimeout(url.href, {}, 12000);
-            const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-            if (!doc.querySelector(threadContentSelector + ", #postlist, .postlist")) return null;
-            const urls = collectThreadPreviewImages(doc, response.url || url.href, limit);
-            if (/^\d+$/.test(tid) && (urls.length || forceReload)) {
-                const shared = { ...getJSONValue("bgsh_preview_cache", {}) };
-                if (urls.length) shared[tid] = { imgs: urls, ts: Date.now(), limit };
-                else delete shared[tid];
-                GM_setValue("bgsh_preview_cache", JSON.stringify(shared));
-            }
-            return urls;
-        } catch (error) { debugLog("收藏夹图片预览失败:", error); return null; }
+        const result = await requestThreadPreview(source, forceReload || Boolean(cached?.legacyLimit));
+        if (!result && cached && !forceReload && getWorkingPreviewUrls(cached).length) return getWorkingPreviewUrls(cached);
+        return result ? getWorkingPreviewUrls(result) : null;
     }
 
-    function createFavoritePreview(container, urls, onUnavailable) {
+    function createFavoritePreview(container, urls, topic, onUnavailable) {
         clearElement(container);
         var allUrls = Array.isArray(urls) ? urls : [];
         if (!allUrls.length) { container.dataset.loaded = "1"; return; }
@@ -3372,41 +3646,26 @@
             container.appendChild(img);
             imageEls.push(img);
         }
-        var loaded = 0, urlIdx = 0;
+        var loaded = 0, urlIdx = 0, remaining = imageEls.length;
         var done = function() {
+            if (--remaining > 0) return;
             if (!loaded) { onUnavailable(); return; }
-            for (var i4 = loaded; i4 < imageEls.length; i4++) imageEls[i4].style.display = "none";
             container.dataset.bgshPreviewColumns = String(loaded || 1);
             container.dataset.loaded = "1";
             requestAnimationFrame(function() {
                 syncPreviewBoxSize(container, getPreviewSize());
             });
         };
-        var loadSlot = function(slot) {
+        var loadSlot = function(img) {
             if (!container.isConnected) return;
-            if (slot >= slotCount || urlIdx >= allUrls.length) { done(); return; }
+            if (urlIdx >= allUrls.length) { img.style.display = "none"; done(); return; }
             var _url = allUrls[urlIdx++];
-            if (!_url) { loadSlot(slot); return; }
-            var img = imageEls[slot];
-            var settled = false;
-            const settle = success => {
-                if (settled) return;
-                settled = true;
-                img.removeEventListener("load", onLoad);
-                img.removeEventListener("error", onError);
-                if (success) loaded++;
-                loadSlot(success ? slot + 1 : slot);
-            };
-            var onLoad = () => settle(true);
-            var onError = () => settle(false);
-            img.addEventListener("load", onLoad);
-            img.addEventListener("error", onError);
+            if (!_url) { loadSlot(img); return; }
             (function(url) { img.onclick = function(event) { event.stopPropagation(); window.open(url, '_blank'); }; })(_url);
             img.alt = "";
-            img.src = _url;
-            if (img.complete) { if (img.naturalWidth > 0) onLoad(); else onError(); }
+            setThreadPreviewImage(img, _url, topic, () => { loaded++; done(); }, () => loadSlot(img));
         };
-        loadSlot(0);
+        imageEls.forEach(loadSlot);
     }
 
     function setupFavoritePreviewLoader(list) {
@@ -3443,7 +3702,7 @@
 
         function render(item, job, urls) {
             if (!item.isConnected) return;
-            if (urls) createFavoritePreview(job.preview, urls, () => offerRetry(item, job));
+            if (urls) createFavoritePreview(job.preview, urls, getPreviewTopicKey(job.data.url), () => offerRetry(item, job));
             else offerRetry(item, job);
         }
 
@@ -3461,7 +3720,7 @@
                 observer?.unobserve(item);
                 if (cached && cached.limit >= limit) { render(item, job, cached.urls); continue; }
                 if (!request) {
-                    request = fetchFavoritePreview(job.data, limit, job.forceReload).finally(() => {
+                    request = fetchFavoritePreview(job.data, job.forceReload).finally(() => {
                         requests.delete(key);
                         loadNearby();
                     });
@@ -3868,6 +4127,14 @@
         }
         updateFavoriteExportButton(ui);
         if (needsPageReset) { renderLimit = PAGE_SIZE; needsPageReset = false; }
+        const existingPreviews = new Map();
+        if (isAutoPreview) {
+            for (const preview of ui.list.querySelectorAll(".bgsh-favorite-item > .bgsh-favorite-preview[data-loaded='1']")) {
+                if (preview.dataset.bgshFavoritePreviewCount === String(previewCount)) {
+                    existingPreviews.set(preview.parentElement.dataset.favid, preview);
+                }
+            }
+        }
         clearElement(ui.list);
         const previewJobs = new Map();
         var entries = getFilteredFavoriteEntries(ui);
@@ -3959,8 +4226,12 @@
                     item.appendChild(row);
                     item.appendChild(authorElement);
                 } else { item.appendChild(row); }
-                var preview = createElement("div", { className: "bgsh-favorite-preview" });
-                preview.style.display = "none";
+                const existingPreview = existingPreviews.get(String(favid));
+                const preview = existingPreview?.dataset.bgshFavoritePreviewUrl === String(data.url)
+                    ? existingPreview : createElement("div", { className: "bgsh-favorite-preview" });
+                if (!preview.dataset.loaded) preview.style.display = "none";
+                preview.dataset.bgshFavoritePreviewCount = String(previewCount);
+                preview.dataset.bgshFavoritePreviewUrl = String(data.url);
                 item.appendChild(preview);
                 addSafeEventListener(processed, "change", function() {
                     favCache[favid].processed = processed.checked;
@@ -3995,7 +4266,7 @@
                     }
                     else { deleteButton.disabled = false; deleteButton.textContent = "❌ 移除"; showToast("移除失败", "error"); }
                 });
-                if (isAutoPreview) previewJobs.set(item, { data, preview });
+                if (isAutoPreview && !preview.dataset.loaded) previewJobs.set(item, { data, preview });
                 ui.list.appendChild(item);
             })();
         }
@@ -4492,6 +4763,72 @@
     }
 
     const pendingManualRatingKey = "bgshPendingManualRating";
+    let manualRatingObserver;
+
+    function getManualScoreOptions(score, form, max) {
+        if (score instanceof HTMLSelectElement) {
+            for (const option of score.options) {
+                if (Number(option.value) > max) option.disabled = true;
+            }
+            if (!score.selectedOptions[0] || score.selectedOptions[0].disabled) {
+                const choices = [...score.options].filter(option => !option.disabled);
+                const choice = choices.find(option => option.value.trim() && Number(option.value) === 0) ||
+                    choices.find(option => option.value.trim()) || choices[0];
+                if (choice) score.selectedIndex = choice.index;
+            }
+            return;
+        }
+        if (!(score instanceof HTMLInputElement)) return;
+        const listId = "scoreoption" + score.name.slice("score".length);
+        const list = form.querySelector("#" + listId) || document.getElementById(listId);
+        const cells = [...(score.closest("tr")?.cells || [])];
+        const column = cells.indexOf(score.closest("td"));
+        const range = (cells[column + 1]?.textContent || score.dataset.range || form.querySelector("[data-score-range]")?.textContent)
+            ?.match(/([+-]?\d+)\s*[-~～–至]\s*([+-]?\d+)/) ||
+            form.textContent.match(/评分(?:范围|区间)\s*[:：]?\s*([+-]?\d+)\s*[-~～–至]\s*([+-]?\d+)/);
+        const remaining = Number.parseInt((cells[column + 2]?.textContent || score.dataset.remaining || "")
+            .match(/[+-]?\d+/)?.[0] || "", 10);
+        const inputMax = score.getAttribute("max"), inputMin = score.getAttribute("min");
+        const allowedMax = Math.min(max, inputMax && Number.isFinite(Number(inputMax)) ? Number(inputMax) : Infinity,
+            range ? Number(range[2]) : Infinity, Number.isFinite(remaining) ? Math.max(0, remaining) : Infinity);
+        const allowedMin = Math.max(-100, inputMin && Number.isFinite(Number(inputMin)) ? Number(inputMin) : -Infinity,
+            range ? Number(range[1]) : -Infinity);
+        let options = [...(list?.querySelectorAll("li") || [])].map(item => item.textContent.trim())
+            .filter(value => /^[+-]?\d+$/.test(value)).map(Number);
+        if (!options.length && Number.isFinite(allowedMax) && Number.isFinite(allowedMin)) {
+            options = Array.from({ length: Math.max(0, allowedMax - allowedMin + 1) }, (_, i) => allowedMin + i);
+        }
+        const keepZero = options.includes(0) || score.value.trim() === "0";
+        options = [...new Set(options)].filter(value => value >= allowedMin && value <= allowedMax);
+        if (options.length) {
+            // Discuz 的自定义下拉依赖 showselect，移动弹窗里用原生控件提交同一个字段。
+            const select = document.createElement("select");
+            select.name = score.name;
+            select.id = score.id;
+            select.className = score.className;
+            select.disabled = score.disabled;
+            select.setAttribute("aria-label", "评分分值");
+            if (keepZero && !options.includes(0)) options.unshift(0);
+            for (const value of options) select.add(new Option(value > 0 ? "+" + value : String(value), String(value)));
+            const current = Number(score.value);
+            select.value = String(options.includes(current) ? current : options.includes(0) ? 0 : options[0]);
+            const trigger = [...form.querySelectorAll("[onclick]")].find(control =>
+                (control.getAttribute("onclick") || "").includes(listId));
+            if (trigger) trigger.hidden = true;
+            if (list) list.hidden = true;
+            score.replaceWith(select);
+        } else {
+            const limitScore = () => { if (Number(score.value) > allowedMax) score.value = String(allowedMax); };
+            if (score.readOnly) {
+                score.readOnly = false;
+                score.inputMode = "numeric";
+            }
+            if (score.type === "number") score.max = String(allowedMax);
+            limitScore();
+            score.addEventListener("change", limitScore);
+            form.addEventListener("submit", limitScore, true);
+        }
+    }
 
     function normalizeMaxThreadRating(value) {
         return clampNumber(parseInt(value, 10), 1, 100, 10);
@@ -4503,43 +4840,28 @@
             const form = document.getElementById("rateform");
             if (!(form instanceof HTMLFormElement)) return false;
             const url = new URL(location.href);
-            const target = name => form.elements.namedItem(name)?.value || url.searchParams.get(name);
+            const action = new URL(form.getAttribute("action") || "", url);
+            const target = name => form.elements.namedItem(name)?.value || action.searchParams.get(name) ||
+                url.searchParams.get(name) || (name === "tid" ? getPostPageTid(url) : null);
             if (target("tid") !== tid || target("pid") !== pid) return false;
-            const score = form.elements.namedItem("score8");
+            const controls = [...form.querySelectorAll('select[name^="score"],input[name^="score"]:not([type="hidden"])')]
+                .filter(control => /^score\d+$/.test(control.name));
+            const score = controls.find(control => control.name === "score8") || controls[0];
             if (!score) return false;
             if (form.hasAttribute("data-bgsh-manual-rating")) return true;
             form.setAttribute("data-bgsh-manual-rating", "");
 
-            const max = settings.maxGradeThread;
-            if (score instanceof HTMLSelectElement) {
-                for (const option of score.options) {
-                    if (Number(option.value) > max) option.disabled = option.hidden = true;
-                }
-                if (score.selectedOptions[0]?.disabled) {
-                    score.selectedIndex = Array.from(score.options).findIndex(option => !option.disabled && Number(option.value) === 0);
-                }
-            } else {
-                const existingMax = Number(score.getAttribute("max") || Infinity);
-                const limit = Number.isFinite(existingMax) ? Math.min(max, existingMax) : max;
-                if (score.type === "number") score.max = String(limit);
-                for (const option of form.querySelectorAll("#scoreoption8 li")) {
-                    if (Number(option.textContent.trim()) > limit) option.hidden = true;
-                }
-                const limitScore = () => { if (Number(score.value) > limit) score.value = String(limit); };
-                limitScore();
-                score.addEventListener("input", limitScore);
-                score.addEventListener("change", limitScore);
-                form.addEventListener("submit", limitScore, true);
-            }
+            getManualScoreOptions(score, form, settings.maxGradeThread);
             const reason = form.elements.namedItem("reason");
             if (reason && !reason.value.trim()) reason.value = settings.logoText;
-            try { sessionStorage.removeItem(pendingManualRatingKey); } catch { /* 当前表单仍已应用设置。 */ }
             return true;
         }
-        if (configure()) return;
-        const observer = new MutationObserver(() => { if (configure()) observer.disconnect(); });
+        configure();
+        manualRatingObserver?.disconnect();
+        const observer = new MutationObserver(configure);
+        manualRatingObserver = observer;
         observer.observe(document.documentElement, { childList: true, subtree: true });
-        setTimeout(() => observer.disconnect(), 10000);
+        setTimeout(() => observer.disconnect(), 60000);
     }
 
     function resumeManualRatingPreferences(page) {
@@ -4561,8 +4883,10 @@
         }
         if (isMobileForumLayout()) {
             const nativeRate = Array.from(document.querySelectorAll("a, button, [onclick]")).find(element => {
-                if (element.closest(".bgsh-toolbar") || element.textContent.trim() !== "评分") return false;
-                const action = element.getAttribute("href") || element.getAttribute("onclick") || "";
+                if (element.closest(".bgsh-toolbar")) return false;
+                const label = element.textContent.trim() || element.title || element.getAttribute("aria-label") || "";
+                const action = [element.getAttribute("href"), element.getAttribute("onclick")].join(" ");
+                if (!/^评分(?:\s*[（(]\d+[）)])?$/.test(label) && !/[?&]action=rate\b/.test(action)) return false;
                 const floor = action.match(/[?&]pid=([1-9]\d*)/)?.[1] ||
                     getPostPid(element.closest("[id^='post_'], [id^='pid']"));
                 return !floor || floor === String(pid);
@@ -5454,6 +5778,90 @@
     }
 
     const quickReplyHash = "#bgsh-quick-reply";
+    const quickReplyReturnKey = "bgshQuickReplyReturn";
+
+    function getThreadPageNumber(url) {
+        const page = url.searchParams.get("page") || url.pathname.match(/^\/thread-\d+-(\d+)-\d+\.html$/i)?.[1];
+        return /^[1-9]\d*$/.test(page || "") ? Number(page) : 1;
+    }
+
+    function getQuickReplyReturnUrl(reply) {
+        const current = new URL(location.href);
+        if (getPostPageTid(current) !== reply.searchParams.get("tid")) return null;
+        const pid = reply.searchParams.get("repquote") || reply.searchParams.get("reppost");
+        const posts = getPostContainers(document);
+        const post = posts.find(item => getPostPid(item) === pid && reply.searchParams.has("repquote")) ||
+            posts.find(item => item.getBoundingClientRect().bottom > 0);
+        const appended = post?.closest("[data-bgsh-post-page]")?.dataset.bgshPostPage;
+        if (appended) {
+            current.pathname = "/forum.php";
+            current.searchParams.set("mod", "viewthread");
+            current.searchParams.set("tid", reply.searchParams.get("tid"));
+            current.searchParams.set("page", appended);
+            current.searchParams.delete("pid");
+        }
+        if (isMobileForumLayout()) current.searchParams.set("mobile", "2");
+        if (post && /^\d+$/.test(getPostPid(post))) current.hash = "#pid" + getPostPid(post);
+        return current;
+    }
+
+    function readQuickReplyReturn() {
+        try { return JSON.parse(sessionStorage.getItem(quickReplyReturnKey) || "null"); }
+        catch { return null; }
+    }
+
+    function saveQuickReplyReturn(value) {
+        try {
+            if (value) sessionStorage.setItem(quickReplyReturnKey, JSON.stringify(value));
+            else sessionStorage.removeItem(quickReplyReturnKey);
+        } catch { /* 原站仍可正常提交。 */ }
+    }
+
+    function restoreQuickReplyReturn(page) {
+        const tid = getPostPageTid(page);
+        const pending = tid && readQuickReplyReturn();
+        if (!pending || pending.tid !== tid) return false;
+        saveQuickReplyReturn(null);
+        if (!pending.submitted || Date.now() - pending.at > 10 * 60 * 1000) return false;
+        let target;
+        try { target = new URL(pending.url); } catch { return false; }
+        if (target.origin !== page.origin || getPostPageTid(target) !== tid ||
+            getThreadPageNumber(target) <= 1 || getThreadPageNumber(page) > 1) return false;
+        const newPid = page.hash.match(/^#(?:pid|post_)(\d+)$/)?.[1] || page.searchParams.get("pid");
+        if (/^\d+$/.test(newPid || "") &&
+            (document.getElementById("pid" + newPid) || document.getElementById("post_" + newPid))) return false;
+        location.replace(target.href);
+        return true;
+    }
+
+    function prepareQuickReplyForm(form, pending, submitted = false) {
+        if (!pending || Date.now() - pending.at > 10 * 60 * 1000 || !(form instanceof HTMLFormElement)) return;
+        const action = new URL(form.getAttribute("action") || location.href, location.href);
+        if (action.origin !== location.origin || action.pathname !== "/forum.php" ||
+            action.searchParams.get("mod") !== "post" || action.searchParams.get("action") !== "reply" ||
+            (action.searchParams.get("tid") || form.elements.namedItem("tid")?.value) !== pending.tid) return;
+        action.searchParams.set("page", String(getThreadPageNumber(new URL(pending.url))));
+        form.setAttribute("action", action.href);
+        if (submitted) saveQuickReplyReturn({ ...pending, submitted: true, at: Date.now() });
+    }
+
+    function trackQuickReplySubmission(event) {
+        if (event.type === "submit") {
+            prepareQuickReplyForm(event.target, readQuickReplyReturn(), true);
+            return;
+        }
+        const control = event.target.closest?.("#postsubmit, button.formdialog, a.formdialog, input.formdialog, " +
+            "button[type='submit'], input[type='submit'], button:not([type])");
+        if (control && !control.disabled && control.getAttribute("disable") !== "true" &&
+            control.getAttribute("aria-disabled") !== "true") {
+            prepareQuickReplyForm(control.form || control.closest("form"), readQuickReplyReturn(), true);
+        }
+    }
+
+    function watchQuickReplySubmission() {
+        document.addEventListener("submit", trackQuickReplySubmission, true);
+        document.addEventListener("click", trackQuickReplySubmission, true);
+    }
 
     function openForumAction(name, path, method, legacyOption) {
         const url = new URL(path, location.href);
@@ -5462,8 +5870,18 @@
             return false;
         }
         const mobile = isMobileForumLayout();
+        if (name === "reply") {
+            const target = getQuickReplyReturnUrl(url);
+            if (target) {
+                url.searchParams.set("page", String(getThreadPageNumber(target)));
+                saveQuickReplyReturn({ tid: getPostPageTid(target), url: target.href, at: Date.now() });
+                if (!mobile && typeof window.showWindow === "function") {
+                    watchQuickReplySubmission();
+                }
+            }
+        }
         if (!mobile && typeof window.showWindow === "function") {
-            window.showWindow(name, path, method, legacyOption);
+            window.showWindow(name, name === "reply" ? url.pathname + url.search : path, method, legacyOption);
             return true;
         }
         if (mobile) url.searchParams.set("mobile", "2");
@@ -5474,7 +5892,13 @@
 
     function applyPendingReplyDraft(text) {
         const url = new URL(location.href);
-        if (url.hash !== quickReplyHash || url.searchParams.get("mod") !== "post" || url.searchParams.get("action") !== "reply") return;
+        if (url.searchParams.get("mod") !== "post" || url.searchParams.get("action") !== "reply") return;
+        const pending = readQuickReplyReturn();
+        if (pending?.tid === url.searchParams.get("tid")) {
+            watchQuickReplySubmission();
+            document.querySelectorAll("form#postform, form[action*='action=reply']").forEach(form => prepareQuickReplyForm(form, pending));
+        }
+        if (url.hash !== quickReplyHash) return;
         const fillDraft = function() {
             const draft = String(text || "").trim();
             if (draft && !applyTextToReplyEditor(document, draft, url.searchParams.has("repquote"))) return;
@@ -6615,7 +7039,7 @@
 
     function enableMobileFloorReplies() {
         const currentTid = extractTid(location.href);
-        const replies = document.querySelectorAll('.plc a[href*="action=reply"][href*="repquote="]');
+        const replies = document.querySelectorAll('.plc a[href*="action=reply"]:is([href*="repquote="], [href*="reppost="])');
         for (const link of replies) {
             if (link.dataset.bgshQuickReply) continue;
             const href = safeURL(link.getAttribute("href"));
@@ -6623,7 +7047,8 @@
             const url = new URL(href);
             if (url.origin !== location.origin || url.pathname !== "/forum.php" ||
                 url.searchParams.get("mod") !== "post" || url.searchParams.get("action") !== "reply" ||
-                url.searchParams.get("tid") !== currentTid || !/^[1-9]\d*$/.test(url.searchParams.get("repquote") || "")) continue;
+                url.searchParams.get("tid") !== currentTid ||
+                !/^[1-9]\d*$/.test(url.searchParams.get("repquote") || url.searchParams.get("reppost") || "")) continue;
             link.dataset.bgshQuickReply = "1";
             if (!link.childElementCount && link.textContent.trim() === "回复") link.textContent = "快速回复";
             link.addEventListener("click", event => {
@@ -6904,7 +7329,9 @@
     // 只显示作者楼：等价于帖内点击「只看该作者」，跳转到带 authorid 的过滤地址
     function enterAuthorOnlyView(settings) {
         if (settings.authorOnlyPosts === false) return;
-        if (/[?&]authorid=\d+/.test(window.location.href)) return;  // 已在只看作者视图，避免重复跳转
+        const current = new URL(location.href);
+        if (current.searchParams.has("authorid") || current.searchParams.has("pid") ||
+            /^#(?:pid|post_)\d+$/i.test(current.hash) || getThreadPageNumber(current) > 1) return;
 
         var tryRedirect = function() {
             var link = findAuthorOnlyLink();
@@ -7270,7 +7697,7 @@
     }
 
     function getThreadPreviewState() {
-        return window.__98t_preview_state || (window.__98t_preview_state = {});
+        return window.__98t_preview_state || (window.__98t_preview_state = new WeakMap());
     }
 
     function getPreviewColumnCount(imageCount) {
@@ -7415,10 +7842,9 @@
     }
 
     // 板块页原生图片块也变成横向滑动条：保留原站图，再补几张线程里的备用图。
-    function upgradeNativeMobileBoardStrip(row, spareUrls, limit) {
+    function upgradeNativeMobileBoardStrip(row, entry, limit, topic) {
         const host = row.querySelector('.bgsh-mobile-board-preview');
         if (!host) return;
-        host.querySelectorAll('.bgsh-strip-spare').forEach(node => node.remove());
         host.classList.add('bgsh-native-strip');
         const size = getPreviewSize();
         host.style.setProperty('--bgsh-effective-preview-size', size + 'px');
@@ -7441,47 +7867,54 @@
         const existing = new Set();
         for (const cell of Array.from(host.children)) {
             const img = cell.tagName === 'IMG' ? cell : cell.querySelector('img');
-            if (!img) continue;
-            const src = img.getAttribute('src') || img.getAttribute('data-src') ||
-                img.getAttribute('data-original') || '';
+            if (!img || img.classList.contains("bgsh-strip-spare")) continue;
+            const src = getNativePreviewSource(img);
             if (src) {
                 const key = previewImageKey(src);
                 // 原站同一张附件常同时给出缩略图和原图，重复的格子直接去掉。
                 if (existing.has(key)) { cell.remove(); continue; }
                 existing.add(key);
             }
-            img.setAttribute('loading', 'lazy');
-            img.setAttribute('decoding', 'async');
+            if (!img.hasAttribute('loading')) img.setAttribute('loading', 'lazy');
+            if (!img.hasAttribute('decoding')) img.setAttribute('decoding', 'async');
         }
-        if (!Array.isArray(spareUrls) || !spareUrls.length) return;
-        const wanted = Math.max(1, parseInt(limit, 10) || getPreviewFetchCount(GM_getValue('threadPreviewCount', 3)));
-        let cells = host.children.length;
-        for (const url of spareUrls) {
-            if (cells >= wanted) break;
-            if (!url) continue;
-            const key = previewImageKey(url);
-            if (existing.has(url) || existing.has(key)) continue;
-            existing.add(url);
-            existing.add(key);
-            const img = document.createElement('img');
-            img.className = 'bgsh-strip-spare';
-            img.loading = 'lazy';
-            img.decoding = 'async';
-            img.src = url;
-            img.alt = '';
-            img.addEventListener('click', function(e) {
-                e.stopPropagation();
-                const ov = document.createElement('div');
-                ov.className = 'bgsh-image-overlay';
-                const full = document.createElement('img');
-                full.src = url;
-                ov.appendChild(full);
-                ov.addEventListener('click', () => ov.remove());
-                document.body.appendChild(ov);
-            });
-            host.appendChild(img);
-            cells++;
-        }
+        fillThreadPreviewStrip(host, entry, limit, topic, "bgsh-strip-spare");
+    }
+
+    function getNativePreviewSource(img) {
+        return ["file", "zoomfile", "data-original", "data-src", "data-lazy-src", "src"]
+            .map(attribute => resolveThreadImageURL(img.getAttribute(attribute), location.href)).find(Boolean) || "";
+    }
+
+    function fillThreadPreviewStrip(host, entry, limit, topic, className = "") {
+        if (!entry?.imgs.length) return;
+        const shown = () => new Set([...host.querySelectorAll("img")]
+            .filter(img => !img.currentSrc || !img.complete || img.naturalWidth)
+            .map(img => img.dataset.bgshPreviewSource || getNativePreviewSource(img)).filter(Boolean).map(previewImageKey));
+        const available = getWorkingPreviewUrls(entry);
+        let next = 0;
+        const fill = () => {
+            if (!host.isConnected) return;
+            const existing = shown();
+            while (existing.size < limit && next < available.length) {
+                const url = available[next++];
+                const key = previewImageKey(url);
+                if (existing.has(key)) continue;
+                existing.add(key);
+                const img = createAdvancedThreadPreviewThumb(url);
+                img.className = className;
+                img.dataset.bgshPreviewSource = url;
+                host.append(img);
+                setThreadPreviewImage(img, url, topic, null, () => {
+                    img.remove();
+                    fill();
+                });
+            }
+            if (host.classList.contains("bgsh-pt") && host.dataset.bgshPreviewCount !== String(host.children.length)) {
+                applyThreadPreviewLayout(host);
+            }
+        };
+        fill();
     }
 
     // 横向滑动条会保留比首屏更多的图片，先取一批（默认 5 张）作为滑动备用。
@@ -7494,7 +7927,6 @@
         if (!settings.displayThreadImages) return;
         cleanupDuplicateThreadPreviews();
         const cache = getThreadPreviewState();
-        const wantedPreviewCount = normalizeThreadPreviewCount(settings.threadPreviewCount);
         const fetchPreviewCount = getPreviewFetchCount(settings.threadPreviewCount);
 
         // Find thread rows
@@ -7530,122 +7962,49 @@
 
         if (!rows.length) return;
 
-        // Load from GM cache
-        let gmc = {};
-        try { gmc = JSON.parse(GM_getValue('bgsh_preview_cache', '{}')); } catch(e) {}
-        for (const k in gmc) { if (Date.now() - (gmc[k].ts||0) > 86400000) delete gmc[k]; }
-
         const toFetch = [];
-        rows.forEach(({ tid, link, titleCell, mobile }) => {
+        const render = (row, entry) => {
+            const { tid, link, titleCell, mobile } = row;
+            const topic = getPreviewTopicKey(link.href);
             const footer = mobile ? getMobileBoardPreviewFooter(titleCell, link) : null;
             if (mobile && keepNativeMobileBoardPreview(titleCell, link, footer)) {
-                // 原生图片块排成滑动条；缓存里有更多图就直接补成备用图，没有就去线程页取。
-                const cachedImgs = gmc[tid] && gmc[tid].imgs;
-                upgradeNativeMobileBoardStrip(titleCell, cachedImgs || [], fetchPreviewCount);
-                if (cachedImgs && cachedImgs.length) {
-                    cache[tid] = 'rendered';
-                } else if (cache[tid] !== 'loading' && cache[tid] !== 'rendered') {
-                    cache[tid] = 'loading';
-                    toFetch.push({ tid, link, titleCell, mobile });
-                }
+                upgradeNativeMobileBoardStrip(titleCell, entry, fetchPreviewCount, topic);
                 return;
             }
-            const [existing, ...duplicates] = titleCell.querySelectorAll('.bgsh-pt');
-            if (existing) {
-                if (mobile) {
-                    duplicates.forEach(box => box.remove());
-                    placeMobileBoardPreview(titleCell, link, existing, footer);
-                }
-                cache[tid] = 'rendered';
-                return;
-            }
-            if (cache[tid] === 'loading' || cache[tid] === 'rendered') return;
-
-            if (gmc[tid] && gmc[tid].imgs && gmc[tid].imgs.length &&
-                ((gmc[tid].limit || 3) >= wantedPreviewCount || gmc[tid].imgs.length >= wantedPreviewCount)) {
-                const box = document.createElement('div');
-                box.className = 'bgsh-pt';
-                box.dataset.bgshPreviewTid = tid;
-                box.style.cssText = 'display:flex;gap:4px;margin-top:4px;flex-wrap:nowrap;align-items:flex-start;';
-                uniquePreviewUrls(gmc[tid].imgs).slice(0, fetchPreviewCount).forEach(u => { const img = mkThumb(u); if (img) box.appendChild(img); });
-                applyThreadPreviewLayout(box);
-                if (mobile) placeMobileBoardPreview(titleCell, link, box, footer);
-                else titleCell.appendChild(box);
-                cache[tid] = 'rendered';
-            } else {
-                cache[tid] = 'loading';
-                toFetch.push({ tid, link, titleCell, mobile });
-            }
-        });
-
-        if (!toFetch.length) return;
-
+            const [existing, ...duplicates] = titleCell.querySelectorAll(".bgsh-pt");
+            if (!existing && !entry?.imgs.length) return;
+            const box = existing || createThreadPreviewBox(tid);
+            duplicates.forEach(duplicate => duplicate.remove());
+            if (mobile) placeMobileBoardPreview(titleCell, link, box, footer);
+            else if (!existing) titleCell.append(box);
+            fillThreadPreviewStrip(box, entry, fetchPreviewCount, topic);
+        };
+        for (const row of rows) {
+            const { link, titleCell } = row;
+            if (cache.get(titleCell) === "loading") continue;
+            const entry = getCachedThreadPreview(getPreviewTopicKey(link.href));
+            render(row, entry);
+            if (!needsThreadPreviewRefresh(entry, fetchPreviewCount)) continue;
+            cache.set(titleCell, "loading");
+            toFetch.push(row);
+        }
         for (let i = 0; i < toFetch.length; i += 8) {
-            await Promise.all(toFetch.slice(i, i + 8).map(async ({ tid, link, titleCell, mobile }) => {
+            await Promise.all(toFetch.slice(i, i + 8).map(async row => {
                 try {
-                    const href = link.href;
-                    const r = await fetch(href, { signal: AbortSignal.timeout(5000) });
-                    if (!r.ok) throw new Error("HTTP " + r.status);
-                    const html = await r.text();
-                    if (/过于?频繁|间隔.*秒|请稍后/i.test(html)) {
-                        delete cache[tid];
-                        return;
-                    }
-                    const doc = new DOMParser().parseFromString(html, 'text/html');
-                    if (!doc.querySelector(threadContentSelector + ", #postlist, .postlist")) {
-                        delete cache[tid];
-                        return;
-                    }
-                    const result = collectThreadPreviewImages(doc, r.url || href, fetchPreviewCount);
-                    if (result.length) {
-                        gmc[tid] = { imgs: uniquePreviewUrls(result), ts: Date.now(), limit: fetchPreviewCount };
-                        GM_setValue('bgsh_preview_cache', JSON.stringify(gmc));
-                    }
-                    if (!titleCell.isConnected) {
-                        delete cache[tid];
-                        return;
-                    }
-                    const footer = mobile ? getMobileBoardPreviewFooter(titleCell, link) : null;
-                    if (mobile && keepNativeMobileBoardPreview(titleCell, link, footer)) {
-                        upgradeNativeMobileBoardStrip(titleCell, result, fetchPreviewCount);
-                        cache[tid] = 'rendered';
-                        return;
-                    }
-                    if (result.length && !titleCell.querySelector('.bgsh-pt')) {
-                        const box = document.createElement('div');
-                        box.className = 'bgsh-pt';
-                        box.dataset.bgshPreviewTid = tid;
-                        box.style.cssText = 'display:flex;gap:4px;margin-top:4px;flex-wrap:nowrap;align-items:flex-start;';
-                        uniquePreviewUrls(result).slice(0, fetchPreviewCount).forEach(u => box.appendChild(mkThumb(u)));
-                        applyThreadPreviewLayout(box);
-                        if (mobile) placeMobileBoardPreview(titleCell, link, box, footer);
-                        else titleCell.appendChild(box);
-                    }
-                    cache[tid] = 'rendered';
-                } catch(e) {
-                    delete cache[tid];
-                }
+                    const cached = getCachedThreadPreview(getPreviewTopicKey(row.link.href));
+                    const entry = await requestThreadPreview(row.link.href, Boolean(cached?.legacyLimit));
+                    if (row.titleCell.isConnected) render(row, entry);
+                } finally { cache.delete(row.titleCell); }
             }));
         }
+    }
 
-        function mkThumb(url) {
-            const ps = getPreviewSize();
-            const img = document.createElement('img');
-            img.src = url;
-            img.loading = 'lazy';
-            img.style.cssText = 'display:block;width:' + ps + 'px;height:' + Math.round(ps * 0.75) + 'px;border-radius:4px;cursor:pointer;object-fit:cover;border:1px solid rgba(0,0,0,.08);margin:0;';
-            img.addEventListener('click', function(e) {
-                e.stopPropagation();
-                const ov = document.createElement('div');
-                ov.className = 'bgsh-image-overlay';
-                const ci = document.createElement('img');
-                ci.src = url;
-                ov.appendChild(ci);
-                ov.addEventListener('click', () => ov.remove());
-                document.body.appendChild(ov);
-            });
-            return img;
-        }
+    function createThreadPreviewBox(tid) {
+        const box = document.createElement("div");
+        box.className = "bgsh-pt";
+        box.dataset.bgshPreviewTid = tid;
+        box.style.cssText = "display:flex;gap:4px;margin-top:4px;flex-wrap:nowrap;align-items:flex-start;";
+        return box;
     }
 
     async function displayThreadBuyInfo(settings) {
@@ -7704,7 +8063,6 @@
     function createAdvancedThreadPreviewThumb(url) {
         const ps = getPreviewSize();
         const img = document.createElement("img");
-        img.src = url;
         img.loading = "lazy";
         img.alt = "";
         img.style.cssText = "width:" + ps + "px;height:" + Math.round(ps * 0.75) + "px;border-radius:8px;cursor:pointer;object-fit:cover;border:1px solid #eaeaea;";
@@ -7723,7 +8081,7 @@
 
     function initAuthorPosts(settings, toolbar, page) {
         const replies = page.searchParams.get("type") === "reply";
-        const limit = settings.displayThreadImages ? getPreviewFetchCount(settings.threadPreviewCount) : 1;
+        const limit = getPreviewFetchCount(settings.threadPreviewCount);
         const entries = new Map();
         const requests = new Map();
         const desktopPages = new Map();
@@ -7790,18 +8148,26 @@
             entry.hasTime = true;
         }
 
-        function addPreview(entry, images) {
-            if (!settings.displayThreadImages || !images.length || entry.row.querySelector(".bgsh-pt")) return;
-            const box = document.createElement("div");
-            box.className = "bgsh-pt";
-            box.dataset.bgshPreviewTid = entry.target.tid;
-            box.append(...images.map(createAdvancedThreadPreviewThumb));
+        function topicForTarget(target) {
+            return target.link.host + ":" + target.tid + ":" + (target.pid ? "post:" + target.pid : "author");
+        }
+
+        function addPreview(entry, result) {
+            if (!settings.displayThreadImages || !result.imgs.length) return;
             const parent = entry.row.matches("tr") ? entry.anchor.closest("th,td") : entry.row;
-            parent?.append(box);
-            applyThreadPreviewLayout(box);
+            if (!parent) return;
+            let box = parent.querySelector(".bgsh-pt");
+            if (!box) {
+                box = createThreadPreviewBox(entry.target.tid);
+                parent.append(box);
+            }
+            fillThreadPreviewStrip(box, result, limit, topicForTarget(entry.target));
         }
 
         async function loadPost(target) {
+            const topic = topicForTarget(target);
+            const cached = getCachedThreadPreview(topic);
+            if (!needsThreadPreviewRefresh(cached, limit)) return cached;
             let fallback = null;
             for (const mode of ["no", "2"]) {
                 const url = new URL(target.link);
@@ -7817,18 +8183,18 @@
                     const time = readAuthorPostTime(post, false);
                     const body = post?.querySelector(threadContentSelector);
                     if (!body) {
-                        if (time) fallback = { time, images: [], imageState: "unknown" };
+                        if (time) fallback = { time, imgs: [], imageState: "unknown" };
                         continue;
                     }
-                    const images = collectThreadPreviewImages(post, actual.href, limit);
+                    const images = collectThreadPreviewImages(post, actual.href);
                     const restricted = post.querySelector(".locked,.attach_nopermission,.nopermission") ||
                         /仅作者可见|仅楼主可见|回复后可见|购买后.{0,8}可见/.test(body.textContent);
-                    const found = { time, images, imageState: images.length ? "yes" : restricted ? "unknown" : "no" };
+                    const found = { time, imgs: images, imageState: images.length ? "yes" : restricted ? "unknown" : "no" };
                     if (time || mode === "2") {
                         if (!fallback) return found;
-                        const preferred = fallback.images.length > images.length ? fallback : found;
+                        const preferred = fallback.imgs.length > images.length ? fallback : found;
                         return { ...preferred, time: time || fallback.time,
-                            imageState: preferred.images.length ? "yes" : fallback.imageState === "unknown" ? "unknown" : found.imageState };
+                            imageState: preferred.imgs.length ? "yes" : fallback.imageState === "unknown" ? "unknown" : found.imageState };
                     }
                     fallback = found;
                 } catch (error) { debugLog("作者帖子详情读取失败", error); }
@@ -7854,7 +8220,6 @@
                 }
                 running++;
                 request.then(result => {
-                    if (!result) requests.delete(key);
                     if (!entry.row.isConnected) return;
                     if (!replies && !entry.hasTime && !result?.time && new URL(entry.pageUrl).searchParams.get("mobile") !== "no") {
                         readDesktopList(entry.pageUrl).then(groups => {
@@ -7864,9 +8229,15 @@
                     if (!result) return;
                     entry.imageState = result.imageState;
                     addTime(entry, result.time);
-                    addPreview(entry, result.images);
+                    if (!result.ts && result.imageState !== "unknown") {
+                        const topic = topicForTarget(entry.target);
+                        storeThreadPreview(topic, retryThreadPreviewResult({ ...result, ts: Date.now(), failed: [] },
+                            getCachedThreadPreview(topic)));
+                    }
+                    addPreview(entry, result);
                     updateVisibility(entry);
                 }).catch(error => debugLog("作者帖子列表更新失败", error)).finally(() => {
+                    if (requests.get(key) === request) requests.delete(key);
                     entry.queued = false;
                     running--;
                     drain();
@@ -7879,7 +8250,12 @@
             if (!list) return;
             const missingReplies = new Map();
             const allowMissingReply = replies && new URL(pageUrl).searchParams.get("mobile") !== "no";
-            for (const [row] of entries) if (!row.isConnected) entries.delete(row);
+            for (const [row, entry] of entries) {
+                if (!row.isConnected) entries.delete(row);
+                else if (!entry.queued && (entry.target.pid || !replies) &&
+                    (needsThreadPreviewRefresh(getCachedThreadPreview(topicForTarget(entry.target)), limit) || entry.imageState === "unknown") &&
+                    (settings.displayThreadImages || hideWithoutImages || !entry.hasTime)) schedule(entry);
+            }
             for (const anchor of list.querySelectorAll("a[href*='tid='],a[href*='thread-'],a[href*='#pid']")) {
                 if (!anchor.textContent.trim() || anchor.closest(".pg,.page,td.num,td.by")) continue;
                 const row = anchor.closest("li,tr,.thread-item,.thread");
@@ -7889,6 +8265,14 @@
                 const entry = { row, anchor, target, pageUrl, imageState: "unknown", hasTime: false, queued: false };
                 entries.set(row, entry);
                 addTime(entry, readAuthorPostTime(row, true));
+                const cached = getCachedThreadPreview(topicForTarget(target));
+                if (cached && (!replies || target.pid)) {
+                    entry.imageState = cached.imageState;
+                    addTime(entry, cached.time);
+                    addPreview(entry, cached);
+                    updateVisibility(entry);
+                    if (!needsThreadPreviewRefresh(cached, limit) && entry.hasTime) continue;
+                }
                 if (replies && !target.pid) {
                     const group = missingReplies.get(target.tid) || [];
                     group.push(entry);
@@ -7905,6 +8289,14 @@
                         const first = choices[0];
                         entry.target = first.target;
                         addTime(entry, first.time);
+                        const cached = getCachedThreadPreview(topicForTarget(entry.target));
+                        if (cached) {
+                            entry.imageState = cached.imageState;
+                            addTime(entry, cached.time);
+                            addPreview(entry, cached);
+                            updateVisibility(entry);
+                            if (!needsThreadPreviewRefresh(cached, limit) && entry.hasTime) continue;
+                        }
                         schedule(entry);
                     }
                 });
@@ -7919,7 +8311,6 @@
         if (/home\.php\?.*do=favorite/i.test(location.href)) return;
         cleanupDuplicateThreadPreviews();
         const cache = getThreadPreviewState();
-        const wantedPreviewCount = normalizeThreadPreviewCount(settings.threadPreviewCount);
         const fetchPreviewCount = getPreviewFetchCount(settings.threadPreviewCount);
         let retries = 0;
         const maxRetries = 3;
@@ -7970,19 +8361,13 @@
             if (row) row.remove();
         }
 
-        // Helper: extract TID from any URL format
-        function getTid(href) {
-            if (!href) return '';
-            const m = href.match(/thread-(\d+)/i) || href.match(/tid=(\d+)/);
-            return m ? m[1] : '';
-        }
-
         async function tryLoad() {
             // Find ALL thread-related links: both thread-xxx and ?tid=xxx formats
             const links = new Map();
 
             document.querySelectorAll('a[href*="thread-"], a[href*="tid="], a[href*="viewthread"]').forEach(a => {
-                const tid = getTid(a.href);
+                const url = new URL(a.href);
+                const tid = url.origin === location.origin && getPreviewThreadId(url);
                 if (!tid || links.has(tid)) return;
                 const text = (a.textContent || '').trim();
                 if (!text || text.length < 3) return;
@@ -7998,90 +8383,47 @@
                 return;
             }
 
-            // GM cache
-            let gmc = {};
-            try { gmc = JSON.parse(GM_getValue('bgsh_preview_cache', '{}')); } catch(e) {}
-            for (const k in gmc) { if (Date.now() - (gmc[k].ts||0) > 86400000) delete gmc[k]; }
-
             const toFetch = [];
-            links.forEach(({ href, el }, tid) => {
-                // Find parent for preview insertion
-                if (cache[tid] === 'loading' || cache[tid] === 'rendered') return;
-                let parent = resolveAdvancedPreviewParent(el, tid);
-                if (!parent) return;
-                if (parent.querySelector('.bgsh-pt')) {
-                    cache[tid] = 'rendered';
+            const render = (parent, tid, topic, entry) => {
+                const existing = parent.querySelector(".bgsh-pt");
+                if (!existing && !entry?.imgs.length) {
+                    removeEmptyMyPostsPreview(parent);
                     return;
                 }
-
-                if (gmc[tid] && gmc[tid].imgs && gmc[tid].imgs.length &&
-                    ((gmc[tid].limit || 3) >= wantedPreviewCount || gmc[tid].imgs.length >= wantedPreviewCount)) {
-                    var box = document.createElement('div');
-                    box.className = 'bgsh-pt';
-                    box.dataset.bgshPreviewTid = tid;
-                    box.style.cssText = 'display:flex;flex-wrap:nowrap;gap:4px;margin-top:4px;align-items:flex-start;justify-content:flex-start;width:100%;clear:both;box-sizing:border-box;';
-                    uniquePreviewUrls(gmc[tid].imgs).slice(0, fetchPreviewCount).forEach(u => box.appendChild(createAdvancedThreadPreviewThumb(u)));
-                    applyThreadPreviewLayout(box);
-                    parent.appendChild(box);
-                    cache[tid] = 'rendered';
-                } else {
-                    cache[tid] = 'loading';
-                    toFetch.push({ tid, href, parent });
-                }
-            });
-
-            if (!toFetch.length) return;
-
+                const box = existing || createThreadPreviewBox(tid);
+                if (!existing) parent.append(box);
+                fillThreadPreviewStrip(box, entry, fetchPreviewCount, topic);
+            };
+            for (const [tid, { href, el }] of links) {
+                if (cache.get(el) === "loading") continue;
+                const topic = getPreviewTopicKey(href);
+                const entry = getCachedThreadPreview(topic);
+                if (entry && !entry.imgs.length && !entry.failed?.length) continue;
+                const parent = resolveAdvancedPreviewParent(el, tid);
+                if (!parent) continue;
+                if (entry?.imgs.length) render(parent, tid, topic, entry);
+                if (!needsThreadPreviewRefresh(entry, fetchPreviewCount)) continue;
+                cache.set(el, "loading");
+                toFetch.push({ tid, href, parent, topic, el });
+            }
             for (let i = 0; i < toFetch.length; i += 6) {
-                await Promise.all(toFetch.slice(i, i + 6).map(async ({ tid, href, parent }) => {
+                await Promise.all(toFetch.slice(i, i + 6).map(async ({ tid, href, parent, topic, el }) => {
                     try {
-                        const r = await fetch(href, { signal: AbortSignal.timeout(5000) });
-                        if (!r.ok) throw new Error("HTTP " + r.status);
-                        const html = await r.text();
-                        if (/过于?频繁|间隔.*秒|请稍后/i.test(html)) {
-                            delete cache[tid];
-                            removeEmptyMyPostsPreview(parent);
-                            return;
-                        }
-                        const doc = new DOMParser().parseFromString(html, 'text/html');
-                        if (!doc.querySelector(threadContentSelector + ", #postlist, .postlist")) {
-                            delete cache[tid];
-                            removeEmptyMyPostsPreview(parent);
-                            return;
-                        }
-                        const result = collectThreadPreviewImages(doc, r.url || href, fetchPreviewCount);
-                        if (result.length) {
-                            gmc[tid] = { imgs: uniquePreviewUrls(result), ts: Date.now(), limit: fetchPreviewCount };
-                            GM_setValue('bgsh_preview_cache', JSON.stringify(gmc));
-                        }
-                        if (result.length && !parent.querySelector('.bgsh-pt')) {
-                            var box = document.createElement('div');
-                            box.className = 'bgsh-pt';
-                            box.dataset.bgshPreviewTid = tid;
-                            box.style.cssText = 'display:flex;flex-wrap:nowrap;gap:4px;margin-top:4px;align-items:flex-start;justify-content:flex-start;width:100%;clear:both;box-sizing:border-box;';
-                            uniquePreviewUrls(result).slice(0, fetchPreviewCount).forEach(u => box.appendChild(createAdvancedThreadPreviewThumb(u)));
-                            applyThreadPreviewLayout(box);
-                            parent.appendChild(box);
-                        } else if (!result.length) {
-                            removeEmptyMyPostsPreview(parent);
-                        }
-                        cache[tid] = 'rendered';
-                    } catch(e) {
-                        delete cache[tid];
-                        removeEmptyMyPostsPreview(parent);
-                    }
+                        const cached = getCachedThreadPreview(topic);
+                        const entry = await requestThreadPreview(href, Boolean(cached?.legacyLimit));
+                        if (parent.isConnected) render(parent, tid, topic, entry);
+                    } finally { cache.delete(el); }
                 }));
             }
         }
 
         await tryLoad();
 
-        // MutationObserver for dynamically loaded images
         if (!window.__bgshImageObserver) {
-            window.__bgshImageObserver = new MutationObserver(() => {
-                const existing = document.querySelectorAll('.bgsh-pt').length;
-                const newLinks = document.querySelectorAll('a[href*="thread-"], a[href*="tid="], a[href*="viewthread"]').length;
-                if (newLinks > existing + 3) tryLoad();
+            const selector = 'a[href*="thread-"], a[href*="tid="], a[href*="viewthread"]';
+            window.__bgshImageObserver = new MutationObserver(records => {
+                if (records.some(record => [...record.addedNodes].some(node =>
+                    node.nodeType === Node.ELEMENT_NODE && (node.matches(selector) || node.querySelector(selector))))) tryLoad();
             });
             const root = document.querySelector('#threadlist, .tl, .bm_c, .mainbox') || document.body;
             window.__bgshImageObserver.observe(root, { childList: true, subtree: true });
@@ -8478,7 +8820,7 @@
             return getOtherListContainer(div);
         }
 
-        function appendContent(container, newContent) {
+        function appendContent(container, newContent, pageUrl) {
             if (!container || !newContent) return false;
 
             rememberExistingItems(container);
@@ -8499,6 +8841,7 @@
                     continue;
                 }
                 if (pageName === "isPostPage") {
+                    clone.dataset.bgshPostPage = String(getThreadPageNumber(new URL(pageUrl, location.href)));
                     preparePostImagesForLazyLoad(clone, true);
                 }
                 if (pageName === "isForumDisplayPage") boardRowLoadedAt.set(clone, loadedAt);
@@ -8748,7 +9091,7 @@
                     }
                 }
 
-                const added = appendContent(container, newContent);
+                const added = appendContent(container, newContent, url);
                 if (added) {
                     loadedPageCount++;
                     console.log("[98T] 追加了", newContent.children.length, "个项目");
@@ -11738,6 +12081,7 @@
     
 async function main() {
         const page = new URL(location.href);
+        if (restoreQuickReplyReturn(page)) return;
         resumeManualRatingPreferences(page);
         const model = page.searchParams.get("mod");
         const knownForum = /(?:^|\.)(?:sehuatang\.(?:net|org)|30fjp\.com|dmn12\.vip|jq2t4\.com|kpqq4\.com|md5cr\.com|xo6c5\.com)$/i.test(page.hostname);
@@ -13244,7 +13588,15 @@ async function main() {
             task.run().then(task.resolve, task.reject).finally(() => { runningPreviews--; drainPreviews(); });
         }
     }
-    function previewImages(url, { isNeeded = () => true, priority = false } = {}) {
+    function previewImages(url, { isNeeded = () => true, priority = false, forceReload = false } = {}) {
+        const topic = getPreviewTopicKey(url);
+        const saved = getCachedThreadPreview(topic);
+        if (!forceReload && !needsThreadPreviewRefresh(saved, 5)) {
+            const working = getWorkingPreviewUrls(saved);
+            if (working.length) return Promise.resolve(working);
+            return Promise.reject(new Error(saved.imgs.length ? '预览图片暂时无法加载' : '正文没有可预览图片，可打开原帖查看'));
+        }
+        if ((forceReload || saved?.failed?.length) && previewCache.get(url)?.settled) previewCache.delete(url);
         if (previewCache.has(url)) {
             const cached = previewCache.get(url);
             if (!cached.settled) {
@@ -13262,12 +13614,16 @@ async function main() {
                     const error = new Error('预览已取消'); error.code = 'S98_PREVIEW_CANCELLED'; throw error;
                 }
                 const { doc, base } = await readThreadPage(url);
-                if (!doc.querySelector(threadContentSelector + ', #postlist, .postlist')) {
+                const actual = new URL(base, url);
+                if (actual.origin !== new URL(url).origin || !getPostPageTid(actual) ||
+                    getPostPageTid(actual) !== getPreviewThreadId(new URL(url))) {
                     throw new Error('原站未返回帖子正文，可打开原帖查看');
                 }
-                const images = collectThreadPreviewImages(doc, base);
-                if (!images.length) throw new Error('正文没有可预览图片，可打开原帖查看');
-                return images;
+                const entry = getThreadPreviewResult(doc, base);
+                if (!entry) throw new Error('原站未返回可预览的帖子正文，可打开原帖查看');
+                storeThreadPreview(topic, retryThreadPreviewResult(entry, saved));
+                if (!entry.imgs.length) throw new Error('正文没有可预览图片，可打开原帖查看');
+                return entry.imgs;
             } };
             if (priority) previewQueue.unshift(task); else previewQueue.push(task);
         });
@@ -13288,12 +13644,12 @@ async function main() {
         drainPreviews();
         return promise;
     }
-    async function openPreview(record) {
+    async function openPreview(record, forceReload = false) {
         const modal = dialog('图片预览', true);
         const status = el('p', { class: 's98-status', role: 'status' }, '正在加载帖子图片…');
         modal.box.append(status);
         try {
-            const images = await previewImages(record.url, { isNeeded: () => modal.overlay.isConnected, priority: true });
+            const images = await previewImages(record.url, { isNeeded: () => modal.overlay.isConnected, priority: true, forceReload });
             if (!modal.overlay.isConnected) return;
             let index = 0, scale = 1;
             const stage = el('div', { class: 's98-image-stage' });
@@ -13327,7 +13683,7 @@ async function main() {
         } catch (error) {
             if (!modal.overlay.isConnected) return;
             status.textContent = error.message;
-            modal.box.append(button('重试', () => openPreview(record)));
+            modal.box.append(button('重试', () => { modal.close(); openPreview(record, true); }));
         }
     }
 
@@ -13348,7 +13704,7 @@ async function main() {
         }
     }
     let previewObserver;
-    async function inlinePreview(record) {
+    async function inlinePreview(record, forceReload = false) {
         if (record.loading || record.previewReady || !record.item?.isConnected || record.item.hidden ||
             record.item.hasAttribute('data-bgsh-blocked-user') || settings.previewMode === 'manual') return;
         if (!record.panel) { record.panel = el('div', { class: 's98 s98-inline' }); record.item.append(record.panel); }
@@ -13358,7 +13714,7 @@ async function main() {
         panel.hidden = false; panel.replaceChildren(el('span', { role: 'status' }, '正在加载预览…'));
         record.loading = true; record.previewAttempted = true;
         try {
-            const images = await previewImages(record.url, { isNeeded });
+            const images = await previewImages(record.url, { isNeeded, forceReload });
             if (record.nodeVersion !== version || !panel.isConnected) return;
             if (!isNeeded()) { record.previewAttempted = false; panel.replaceChildren(); return; }
             // 横向滑动条：先取一批（默认 5 张），首屏显示两三张，其余滑到附近再加载。
@@ -13373,8 +13729,9 @@ async function main() {
             ['touchstart', 'touchmove', 'touchend'].forEach(type =>
                 thumbs.addEventListener(type, event => event.stopPropagation(), { passive: true }));
             let nextImage = 0;
-            const stripImages = uniquePreviewUrls(images).slice(0, 5);
-            for (let slot = 0; slot < stripImages.length; slot++) {
+            const topic = getPreviewTopicKey(record.url);
+            const stripImages = uniquePreviewUrls(images);
+            for (let slot = 0; slot < Math.min(5, stripImages.length); slot++) {
                 const b = button('', () => openPreview(record), { 'aria-label': '放大预览图片' });
                 Object.assign(b.style, {
                     flex: '0 0 auto', padding: '0', margin: '0', border: '0', background: 'transparent',
@@ -13387,12 +13744,18 @@ async function main() {
                     height: 'var(--bgsh-effective-preview-height, var(--bgsh-preview-height, 135px))',
                     objectFit: 'cover', borderRadius: '4px',
                 });
-                thumb.addEventListener('error', () => {
+                const loadThumb = () => setThreadPreviewImage(thumb, stripImages[nextImage++], topic, null, () => {
                     if (!thumb.isConnected) return;
-                    if (nextImage < stripImages.length) thumb.src = stripImages[nextImage++];
-                    else b.textContent = '图片加载失败，点击查看预览';
+                    if (nextImage < stripImages.length) loadThumb();
+                    else {
+                        b.remove();
+                        if (thumbs.isConnected && !thumbs.childElementCount) {
+                            record.previewReady = false;
+                            panel.replaceChildren(button('重试预览', () => inlinePreview(record, true)));
+                        }
+                    }
                 });
-                thumb.src = stripImages[nextImage++];
+                loadThumb();
                 b.append(thumb);
                 thumbs.append(b);
             }
@@ -13401,7 +13764,7 @@ async function main() {
         } catch (error) {
             if (record.nodeVersion !== version || !panel.isConnected) return;
             if (error.code === 'S98_PREVIEW_CANCELLED' || !isNeeded()) { record.previewAttempted = false; panel.replaceChildren(); return; }
-            panel.replaceChildren(el('span', {}, `${error.message} `), button('重试预览', () => inlinePreview(record)));
+            panel.replaceChildren(el('span', {}, `${error.message} `), button('重试预览', () => inlinePreview(record, true)));
             // 等待用户重试，避免 IntersectionObserver 对失败请求反复触发。
         } finally {
             if (record.nodeVersion === version) {
