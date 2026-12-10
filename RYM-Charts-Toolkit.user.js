@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.3
+// @version      1.8.4
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -95,6 +95,7 @@
     const state = {
         chartKey: chartKey(),
         rows: [],
+        actionRows: new Set(),
         lists: [],
         marks: loadMarks(),
         snapshots: loadSnapshots(),
@@ -309,6 +310,11 @@
         return links.length >= 1 && links.length <= 4;
     }
 
+    function genericItemSignature(el) {
+        const classes = [...el.classList].filter((name) => !name.startsWith('rymtk-'));
+        return `${el.tagName}|${classes.join(' ')}`;
+    }
+
     // 从一条歌曲/专辑链接往上爬，找到「同一父元素下重复出现」的那个块，
     // 也就是列表里的一条。这样不用为每种页面硬编码类名。
     function repeatedItemFor(link) {
@@ -317,8 +323,8 @@
         while (parent && parent !== document.body && parent !== document.documentElement) {
             const kids = [...parent.children];
             if (kids.length >= 2 && kids.length <= 400) {
-                const sig = `${el.tagName}|${el.className}`;
-                const same = kids.filter((kid) => `${kid.tagName}|${kid.className}` === sig);
+                const sig = genericItemSignature(el);
+                const same = kids.filter((kid) => genericItemSignature(kid) === sig);
                 // 列表容器里常夹着标题、展开区等不同类的块，所以只看
                 // 「同类兄弟 ≥ 2 且每个都像一条列表项」，不要求占满整个容器。
                 if (same.length >= 2 && same.every(isListItem)) {
@@ -333,10 +339,10 @@
 
     // 容器里只保留和样本同类、且像列表项的那些兄弟，跳过分组标题等杂项。
     function genericListItems(container, sample) {
-        const sig = sample ? `${sample.tagName}|${sample.className}` : '';
+        const sig = sample ? genericItemSignature(sample) : '';
         return [...container.children].filter((el) =>
             el.nodeType === 1 && isListItem(el) && !isOwnNode(el)
-            && (!sig || `${el.tagName}|${el.className}` === sig));
+            && (!sig || genericItemSignature(el) === sig));
     }
 
     function listHeading(container) {
@@ -416,10 +422,10 @@
         return lists;
     }
 
-    function listItems() {
-        if (!activeList) return [];
-        if (activeList.type === 'charts') return queryList(activeList);
-        return genericListItems(activeList.container, activeList.sample);
+    function listItems(list = activeList) {
+        if (!list) return [];
+        if (list.type === 'charts') return queryList(list);
+        return genericListItems(list.container, list.sample);
     }
 
     // RYM 把每条榜单包在 .page_section_charts_item_wrapper 里，排名数字由
@@ -631,8 +637,8 @@
         };
     }
 
-    function extract(item, index) {
-        if (activeList?.type === 'generic') return extractGeneric(item);
+    function extract(item, index, list = activeList) {
+        if (list?.type === 'generic') return extractGeneric(item);
         const releaseLink = item.querySelector('a.page_charts_section_charts_item_link.song')
             || item.querySelector('a.page_charts_section_charts_item_link.release')
             || item.querySelector('a[href*="/song/"]')
@@ -850,7 +856,10 @@
             }
         }
         if (heard || favorites) saveMarks();
-        for (const { row } of matched) syncRow(row);
+        const keys = new Set(matched.map(({ row }) => row.key));
+        for (const row of state.actionRows) {
+            if (keys.has(row.key)) syncRow(row);
+        }
         applyFilters();
         return { total: matched.length, heard, favorites };
     }
@@ -1105,18 +1114,20 @@
             .disco_release .disco_info:has(.rymtk-name-line,.rymtk-disco-action-row) {flex-grow:1;min-inline-size:0}
             .disco_release .disco_mainline:has(.rymtk-name-line) {display:flex;align-items:center;gap:4px;inline-size:100%;max-inline-size:100%;
                 min-inline-size:0;block-size:auto;max-block-size:none;white-space:nowrap;overflow:visible}
+            .disco_release .disco_mainline :has(.rymtk-name-line) {display:flex;align-items:center;flex:1 1 0;inline-size:100%;min-inline-size:0;
+                max-inline-size:100%;white-space:nowrap}
             .disco_release .disco_mainline .rymtk-name-line {display:block;flex:1 1 0;inline-size:100%;min-inline-size:0;max-inline-size:100%;
                 white-space:nowrap;overflow:hidden}
             .disco_release .disco_info > .rymtk-name-line {inline-size:100%}
             @supports (overflow-x:clip) {
                 .disco_release .disco_mainline .rymtk-name-line {overflow-x:clip;overflow-y:visible}
             }
-            .rymtk-disco-action-row {display:flex;align-items:center;flex-wrap:nowrap;gap:6px;inline-size:100%;max-inline-size:100%;
-                min-inline-size:0;margin-block-start:2px}
+            .rymtk-disco-action-row {display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:8px;
+                inline-size:100%;max-inline-size:100%;min-inline-size:0;margin-block-start:4px}
             .rymtk-disco-action-row > :not(.rymtk-actions) {flex:0 1 auto;min-inline-size:0;max-inline-size:100%;margin:0;
                 block-size:auto;max-block-size:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
             .rymtk-disco-action-row > :not(.rymtk-actions):empty {display:none}
-            .rymtk-disco-action-row > .rymtk-actions {flex:none;margin:0}
+            .rymtk-disco-action-row > .rymtk-actions {flex:none;margin:0;margin-inline-start:auto}
             .disco_release .disco_info > .rymtk-actions {display:inline-flex;margin:2px 0 0}
             .page_charts_section_charts_item_info,.page_charts_section_charts_item_title,
             .page_charts_section_charts_item_credited_links_primary,.disco_info,.page_artist_songs_song_info {min-inline-size:0}
@@ -1296,7 +1307,8 @@
                 .rymtk-artist-action-row {display:flex;align-items:center;gap:4px;inline-size:100%;min-inline-size:0}
                 .rymtk-artist-action-row .rymtk-name-line {align-self:auto}
                 .rymtk-artist-action-row .rymtk-actions {flex:none;margin:0}
-                .rymtk-disco-action-row {gap:4px}
+                .rymtk-disco-action-row {gap:6px}
+                .rymtk-disco-action-row .rymtk-actions button {width:24px;height:24px;font-size:11px}
                 .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
             }
         `;
@@ -1617,8 +1629,6 @@
     function switchList(value) {
         const list = (state.lists || [])[Number(value)];
         if (!list || list === activeList) return;
-        for (const row of state.rows) cleanupRow(row);
-        state.rows = [];
         state.nextUrl = null;
         activeList = list;
         updateToolVisibility();
@@ -1875,9 +1885,14 @@
     }
 
     function syncCoverScore(item, { rating, ratingsLabel }) {
-        const discoInfo = item.matches('.disco_release') ? item.querySelector('.disco_info') : null;
-        const image = discoInfo ? null : coverImage(item);
         const oldScore = coverScores.get(item);
+        const isDiscoRelease = item.matches('.disco_release');
+        if (isDiscoRelease && item.querySelector('.disco_avg_rating, .disco_ratings')) {
+            oldScore?.remove();
+            return;
+        }
+        const discoInfo = isDiscoRelease ? item.querySelector('.disco_info') : null;
+        const image = discoInfo ? null : coverImage(item);
         if ((!discoInfo && !image) || (!rating && !ratingsLabel)) {
             oldScore?.remove();
             return;
@@ -1952,7 +1967,6 @@
     }
 
     function buildActions(row) {
-        if (row.actions?.wrap?.isConnected) return;
         const wrap = element('span', '', 'rymtk-actions');
         const delta = element('span', '', 'rymtk-delta');
         delta.hidden = true;
@@ -1981,7 +1995,6 @@
         if (host.closest('a')) host = row.el;
         host.append(wrap);
         row.actions = { wrap, delta, star, heard, play, hide, host, artistLine: null, discoLine: null, rankPlacement: null };
-        syncRow(row);
     }
 
     function removeArtistActionLine(row) {
@@ -2061,10 +2074,18 @@
         row.el.classList.add('rymtk-chart-actions-inline');
     }
 
-    function cleanupRow(row) {
-        row.actions?.wrap?.remove();
+    function removeRowActions(row) {
+        if (!row.actions) return;
+        if (state.playMenu?.__anchor === row.actions.play) closeMenus();
+        row.actions.wrap.remove();
         removeArtistActionLine(row);
         removeDiscoActionLine(row);
+        row.actions = null;
+    }
+
+    function cleanupRow(row) {
+        if (row.el.__rymtkRow !== row) return;
+        removeRowActions(row);
         delete row.el.__rymtkRow;
         row.el.classList.remove('rymtk-off', 'rymtk-focus', 'rymtk-marked-fav', 'rymtk-marked-heard', 'rymtk-marked-hidden');
     }
@@ -2076,10 +2097,13 @@
         if (on) set.add(row.key);
         else set.delete(row.key);
         saveMarks();
-        if (kind === 'hidden' && on && !ui.showHidden.checked && state.highlightedKey === row.key) {
+        if (kind === 'hidden' && on && !ui.showHidden.checked && state.highlightedKey === row.key
+            && state.rows.some((item) => item.key === row.key)) {
             moveHighlight(1);
         }
-        syncRow(row);
+        for (const item of state.actionRows) {
+            if (item.key === row.key) syncRow(item);
+        }
         applyFilters();
         const label = `${row.data.artist ? `${row.data.artist} – ` : ''}${row.data.title}`;
         if (kind === 'fav') flash(on ? `已收藏：${label}` : `已取消收藏：${label}`);
@@ -3895,7 +3919,7 @@
                 state.marks.heard.clear();
                 state.marks.hidden.clear();
                 saveMarks();
-                for (const row of state.rows) syncRow(row);
+                for (const row of state.actionRows) syncRow(row);
                 applyFilters();
                 close();
                 flash('所有收藏、已听和隐藏标记已清空。');
@@ -4074,52 +4098,67 @@
     // #endregion
     // #region 扫描与快捷键
 
+    function syncActionRow(item, index, list) {
+        let row = item.__rymtkRow;
+        const data = extract(item, index, list);
+        if (data.key) {
+            if (row && row.key !== data.key) {
+                cleanupRow(row);
+                row = null;
+            }
+            if (!row) {
+                row = { el: item, key: data.key, data, order: index, actions: null };
+                item.__rymtkRow = row;
+            } else {
+                data.rank = data.rank || row.data.rank;
+                row.data = data;
+            }
+        }
+        if (!row) return null;
+        if (!row.data.rank) row.data.rank = row.order + 1;
+        if (!row.actions || !item.contains(row.actions.wrap)) {
+            removeRowActions(row);
+            buildActions(row);
+        }
+        placeActions(row);
+        syncRow(row);
+        return row;
+    }
+
+    function syncInactiveListActions(actionRows) {
+        for (const list of state.lists) {
+            if (list === activeList || list.type !== 'generic') continue;
+            listItems(list).forEach((item, index) => {
+                if (actionRows.has(item.__rymtkRow)) return;
+                const row = syncActionRow(item, index, list);
+                if (!row) return;
+                row.el.classList.remove('rymtk-off', 'rymtk-focus');
+                row.actions.delta.hidden = true;
+                actionRows.add(row);
+            });
+        }
+    }
+
     function scan() {
         if (state.scanning || !ui) return;
         state.scanning = true;
         try {
-            const items = listItems();
             const rows = [];
-            const seen = new Set();
-            items.forEach((item, index) => {
-                if (seen.has(item)) return;
-                seen.add(item);
-                let row = item.__rymtkRow;
-                const data = extract(item, index);
-                if (!data.key) {
-                    if (row) rows.push(row);
-                    return;
-                }
-                if (row && row.key !== data.key) {
-                    cleanupRow(row);
-                    row = null;
-                }
-                if (!row) {
-                    row = { el: item, key: data.key, data, order: index, actions: null };
-                    item.__rymtkRow = row;
-                    buildActions(row);
-                } else {
-                    data.rank = data.rank || row.data.rank || row.order + 1;
-                    row.data = data;
-                    row.el = item;
-                    if (!row.actions?.wrap?.isConnected) {
-                        removeArtistActionLine(row);
-                        removeDiscoActionLine(row);
-                        row.actions = null;
-                        buildActions(row);
-                    }
-                }
-                if (!row.data.rank) row.data.rank = index + 1;
-                placeActions(row);
-                syncRow(row);
+            const actionRows = new Set();
+            listItems().forEach((item, index) => {
+                if (actionRows.has(item.__rymtkRow)) return;
+                const row = syncActionRow(item, index, activeList);
+                if (!row) return;
                 updateDelta(row);
                 rows.push(row);
+                actionRows.add(row);
             });
-            const rowSet = new Set(rows);
-            for (const row of state.rows) {
-                if (!rowSet.has(row)) cleanupRow(row);
+            syncInactiveListActions(actionRows);
+            for (const row of state.actionRows) {
+                if (!actionRows.has(row)) cleanupRow(row);
             }
             state.rows = rows;
+            state.actionRows = actionRows;
             syncListPresentation();
             sortRows(ui.sort.value);
             applyFilters();
