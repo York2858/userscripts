@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.1
+// @version      1.8.2
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -1098,6 +1098,13 @@
                 font-variant-numeric:tabular-nums}
             .rymtk-cover-score > span {display:block}
             .rymtk-cover-average {font-weight:650}
+            .rymtk-discography-score {display:flex;align-items:baseline;gap:.5em;text-align:start;white-space:nowrap}
+            .disco_release:has(.rymtk-discography-title),
+            .disco_info:has(.rymtk-discography-title),
+            .disco_mainline:has(.rymtk-discography-title) {block-size:auto;max-block-size:none}
+            .disco_info:has(.rymtk-discography-title),
+            .disco_mainline:has(.rymtk-discography-title),
+            .rymtk-discography-title {white-space:normal;overflow-wrap:anywhere}
             .page_charts_section_charts_item_info,.page_charts_section_charts_item_title,
             .page_charts_section_charts_item_credited_links_primary,.disco_info,.page_artist_songs_song_info {min-inline-size:0}
             .page_charts_section_charts_item_title {inline-size:100%}
@@ -1854,22 +1861,29 @@
     }
 
     function syncCoverScore(item, { rating, ratingsLabel }) {
-        const image = coverImage(item);
+        const discoInfo = item.matches('.disco_release') ? item.querySelector('.disco_info') : null;
+        const image = discoInfo ? null : coverImage(item);
         const oldScore = coverScores.get(item);
-        if (!image || (!rating && !ratingsLabel)) {
+        if ((!discoInfo && !image) || (!rating && !ratingsLabel)) {
             oldScore?.remove();
             return;
         }
-        const media = image.closest('picture') || image;
-        const link = media.closest('a');
-        const cover = link && item.contains(link) && !cleanText(link) ? link : media;
-        if (cover.parentElement === item && /^(?:DIV|LI|ARTICLE|SECTION|A)$/.test(item.tagName)) {
-            const stack = element('span', '', 'rymtk-cover-stack');
-            cover.before(stack);
-            stack.append(cover);
-        }
         const score = oldScore || element('span', '', 'rymtk-cover-score');
-        if (cover.nextElementSibling !== score) cover.after(score);
+        if (discoInfo) {
+            score.classList.add('rymtk-discography-score');
+            const actions = discoInfo.querySelector(':scope > .rymtk-actions');
+            if (score.parentElement !== discoInfo || score.nextElementSibling !== actions) discoInfo.insertBefore(score, actions);
+        } else {
+            const media = image.closest('picture') || image;
+            const link = media.closest('a');
+            const cover = link && item.contains(link) && !cleanText(link) ? link : media;
+            if (cover.parentElement === item && /^(?:DIV|LI|ARTICLE|SECTION|A)$/.test(item.tagName)) {
+                const stack = element('span', '', 'rymtk-cover-stack');
+                cover.before(stack);
+                stack.append(cover);
+            }
+            if (cover.nextElementSibling !== score) cover.after(score);
+        }
         const averageText = rating ? `★ ${rating.toFixed(2)}` : '';
         const countText = ratingsLabel ? `${ratingsLabel} 人评分` : '';
         if (score.textContent !== averageText + countText) {
@@ -1899,7 +1913,10 @@
                 || genericTitleLink(item);
             const artist = item.querySelector('.page_charts_section_charts_item_credited_links_primary, .component_discography_item_credited_links_primary')
                 || item.querySelector('a[href*="/artist/"]');
-            if (title && !title.querySelector('img')) prepareName(title);
+            if (title && !title.querySelector('img')) {
+                if (item.matches('.disco_release')) title.classList.add('rymtk-discography-title');
+                else prepareName(title);
+            }
             if (artist && !title?.contains(artist)) prepareName(artist);
         }
     }
