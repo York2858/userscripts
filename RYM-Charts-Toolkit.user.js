@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.0
+// @version      1.8.1
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -1166,23 +1166,53 @@
             .rymtk-modal-body p {margin:6px 0}
             .rymtk-modal-body ul {margin:6px 0;padding-left:20px}
             .rymtk-modal-body li {margin:3px 0}
-            body.rymtk-music-page {margin:0;background:#0d1520}
-            .rymtk-ui.rymtk-music-results {max-width:680px;margin:0 auto;padding:16px}
-            .rymtk-ui.rymtk-music-results form {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0}
-            .rymtk-ui.rymtk-music-results input {flex:1;min-width:10ch;min-height:36px;font-size:16px}
-            .rymtk-ui.rymtk-music-results select {min-height:34px;padding:0 6px;color:#e8eef8;background:#182335;border:1px solid #405679;border-radius:7px}
-            .rymtk-music-list {list-style:none;margin:10px 0;padding:0;display:grid;gap:6px}
-            .rymtk-music-list li {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px;
-                background:#182335;border:1px solid #2b3d55;border-radius:8px;padding:8px}
-            .rymtk-music-track {flex:1 1 170px;overflow-wrap:anywhere}
-            .rymtk-music-artist {display:block;margin-top:2px;color:#9fb3cc}
-            .rymtk-music-actions {display:flex;gap:6px;align-items:center}
+            body.rymtk-music-page {margin:0;background:#0b111c}
+            .rymtk-ui.rymtk-music-results {--music-accent:#b7abff;--music-accent-ink:#1c1540;
+                width:min(100%,680px);height:calc(100vh - 48px);height:calc(100dvh - 48px);margin:24px auto;
+                display:flex;flex-direction:column;border:1px solid #2d3a52;border-radius:20px;overflow:hidden;
+                background:#111a29;font-size:14px;box-shadow:0 14px 44px #05091080}
+            .rymtk-music-header {padding:14px 16px 12px;border-bottom:1px solid #2d3a52}
+            .rymtk-music-title {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+            .rymtk-music-title h1 {margin:0;font-size:19px;line-height:1.3;color:#f0f3ff}
+            .rymtk-music-title a {flex:none;font-size:13px;text-underline-offset:3px}
+            .rymtk-music-query {display:flex;gap:8px}
+            .rymtk-music-query input {flex:1;min-width:0;min-height:44px;padding:8px 12px;
+                border:1px solid #40516e;border-radius:10px;background:#0c1422;color:#f0f3ff;font:16px system-ui,sans-serif}
+            .rymtk-ui .rymtk-music-query button {min-height:44px;padding:0 15px;border-color:transparent;background:var(--music-accent);
+                color:var(--music-accent-ink);font-size:14px;font-weight:650}
+            .rymtk-ui .rymtk-music-query button:hover {filter:brightness(1.09)}
+            .rymtk-music-types {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:9px 0 0;padding:4px;
+                border:0;border-radius:10px;background:#0c1422;min-width:0}
+            .rymtk-music-type {position:relative;display:grid;cursor:pointer}
+            .rymtk-music-type input {position:absolute;width:1px;height:1px;opacity:0}
+            .rymtk-music-type span {display:grid;place-items:center;min-height:38px;border-radius:7px;color:#b7c6dd}
+            .rymtk-music-type input:checked + span {background:#293650;color:#f3efff;font-weight:650}
+            .rymtk-music-type input:focus-visible + span {outline:2px solid var(--music-accent);outline-offset:-2px}
+            .rymtk-music-results-body {flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:12px 16px;
+                -webkit-overflow-scrolling:touch}
+            .rymtk-music-list {list-style:none;margin:0;padding:0;display:grid;gap:9px}
+            .rymtk-music-list > li {background:#172337;border:1px solid #2d3a52;border-radius:12px;padding:10px}
+            .rymtk-music-track {display:flex;align-items:center;gap:10px;margin-bottom:6px;overflow-wrap:anywhere}
+            .rymtk-music-cover {width:48px;height:48px;flex:none;object-fit:cover;border-radius:8px;background:#23324a}
+            .rymtk-music-artist {display:block;margin-top:2px;color:#aabbd3;font-size:13px}
+            .rymtk-music-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
             .rymtk-music-actions a {display:inline-flex;align-items:center;min-height:40px;padding:0 5px}
-            .rymtk-music-actions {flex-wrap:wrap}
-            .rymtk-music-detail {flex-basis:100%;min-width:0}
-            .rymtk-music-detail summary {padding:5px 0;cursor:pointer}
-            .rymtk-music-detail li {display:block}
+            .rymtk-music-result-actions > a,.rymtk-ui .rymtk-music-result-actions > button {min-height:40px;padding:0 9px;
+                border-radius:8px;font-size:13px}
+            .rymtk-music-result-actions > a:first-child {background:#293650;color:#eae2ff;text-decoration:none;font-weight:650}
+            .rymtk-music-detail {margin-top:6px;min-width:0;border-top:1px solid #2d3a52}
+            .rymtk-music-detail summary {padding:10px 0;cursor:pointer}
+            .rymtk-music-detail .rymtk-music-list > li {background:#111a29}
             .rymtk-music-detail li p {margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+            .rymtk-music-account {padding:6px 16px;border-top:1px solid #2d3a52;background:#111a29}
+            .rymtk-music-account button {min-height:40px}
+            .rymtk-music-account [role=status]:not(:empty) {flex-basis:100%;padding-bottom:4px;overflow-wrap:anywhere;color:#b7c6dd}
+            @media (max-width:700px) {
+                .rymtk-ui.rymtk-music-results {height:calc(100vh - 12px);height:calc(100dvh - 12px);margin:12px auto 0;
+                    border-width:1px 0 0;border-radius:20px 20px 0 0}
+                .rymtk-music-header,.rymtk-music-results-body {padding-left:12px;padding-right:12px}
+                .rymtk-music-account {padding:4px 12px max(4px,env(safe-area-inset-bottom))}
+            }
             .rymtk-playlist-choices label {display:grid;gap:4px;margin:8px 0}
             .rymtk-playlist-choices select {min-height:34px;max-width:100%}
             .rymtk-stat-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
@@ -2086,7 +2116,21 @@
         const artist = (Array.isArray(credits) ? credits : []).map((credit) => credit?.name)
             .filter((value) => typeof value === 'string' && value).join(' / ');
         const songType = Number(row.type ?? 0);
-        return { id, numberId, title, artist, songType };
+        const coverSource = isNetease ? row.picUrl ?? row.coverUrl ?? row.album?.picUrl ?? row.al?.picUrl
+            : row.pic ?? row.singerPic;
+        let cover = '';
+        if (typeof coverSource === 'string' && coverSource) {
+            try {
+                const url = new URL(coverSource, location.origin);
+                const host = url.hostname;
+                const allowed = isNetease ? host.endsWith('.music.126.net') : host === 'y.gtimg.cn';
+                if (allowed && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.port) {
+                    url.protocol = 'https:';
+                    cover = url.href;
+                }
+            } catch { }
+        }
+        return { id, numberId, title, artist, songType, cover };
     }
 
     function musicItems(service, kind, rows) {
@@ -2270,9 +2314,20 @@
     function musicResultRow(service, kind, item, accountActions) {
         const entry = element('li');
         const track = element('div', '', 'rymtk-music-track');
-        track.append(element('strong', item.title));
-        if (item.artist) track.append(element('span', item.artist, 'rymtk-music-artist'));
-        const actions = element('div', '', 'rymtk-music-actions');
+        if (item.cover) {
+            const image = element('img', '', 'rymtk-music-cover');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.referrerPolicy = 'no-referrer';
+            image.addEventListener('error', () => image.remove(), { once: true });
+            image.src = item.cover;
+            track.append(image);
+        }
+        const title = element('div');
+        title.append(element('strong', item.title));
+        if (item.artist) title.append(element('span', item.artist, 'rymtk-music-artist'));
+        track.append(title);
+        const actions = element('div', '', 'rymtk-music-actions rymtk-music-result-actions');
         if (service === 'netease' && kind !== 'artist') {
             const app = element('a', '在 App 打开');
             app.href = `orpheus://${kind}/${item.id}`;
@@ -2520,7 +2575,7 @@
     }
 
     function musicAccountControls(service, page) {
-        const accountRow = element('div', '', 'rymtk-music-actions');
+        const accountRow = element('footer', '', 'rymtk-music-actions rymtk-music-account');
         const status = element('span');
         status.setAttribute('role', 'status');
         let writing = false;
@@ -2641,45 +2696,55 @@
         document.title = `${label}搜索`;
         document.body.classList.add('rymtk-music-page');
         const page = element('main', '', 'rymtk-ui rymtk-music-results');
-        const head = element('header', '', 'rymtk-modal-head');
-        head.append(element('h2', document.title));
+        const head = element('header', '', 'rymtk-music-header');
+        const title = element('div', '', 'rymtk-music-title');
+        const encoded = encodeURIComponent(query);
+        const officialUrl = service === 'netease'
+            ? `https://music.163.com/#/search?s=${encoded}&type=${MUSIC_KINDS[initialKind].netease}`
+            : `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${{ song: 0, album: 8, artist: 9 }[initialKind]}`;
+        title.append(element('h1', document.title), linkElement('官网搜索', officialUrl));
         const form = element('form');
+        const search = element('div', '', 'rymtk-music-query');
         const input = element('input');
         input.type = 'search';
         input.value = query;
         input.maxLength = 200;
         input.required = true;
+        input.placeholder = '歌名、专辑或艺人';
         input.setAttribute('aria-label', '歌手和标题');
-        const kind = element('select');
-        kind.setAttribute('aria-label', '搜索类型');
+        const types = element('fieldset', '', 'rymtk-music-types');
+        types.setAttribute('aria-label', '搜索类型');
         for (const [value, type] of Object.entries(MUSIC_KINDS)) {
-            const option = element('option', type.label);
-            option.value = value;
-            kind.append(option);
+            const tab = element('label', '', 'rymtk-music-type');
+            const radio = element('input');
+            radio.type = 'radio';
+            radio.name = 'kind';
+            radio.value = value;
+            radio.checked = value === initialKind;
+            radio.addEventListener('change', () => { if (input.value.trim()) form.requestSubmit(); });
+            tab.append(radio, element('span', type.label));
+            types.append(tab);
         }
-        kind.value = initialKind;
         const submit = element('button', '搜索');
         submit.type = 'submit';
-        form.append(input, kind, submit);
+        search.append(input, submit);
+        form.append(search, types);
         form.addEventListener('submit', (event) => {
             event.preventDefault();
             const keyword = input.value.trim();
-            if (keyword) location.assign(musicSearchUrl(service, keyword, kind.value));
+            const kind = form.querySelector('input[name="kind"]:checked').value;
+            if (keyword) location.assign(musicSearchUrl(service, keyword, kind));
         });
-        page.append(head, form);
-
-        const encoded = encodeURIComponent(query);
-        const officialUrl = service === 'netease'
-            ? `https://music.163.com/#/search?s=${encoded}&type=${MUSIC_KINDS[initialKind].netease}`
-            : `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${{ song: 0, album: 8, artist: 9 }[initialKind]}`;
-        page.append(linkElement('官网搜索', officialUrl));
+        head.append(title, form);
+        const results = element('div', '', 'rymtk-music-results-body');
+        page.append(head, results);
         const addAccountActions = musicAccountControls(service, page);
         if (!items?.length) {
-            page.append(element('p', items ? '没有找到结果，可以换个关键词。' : '平台暂时无法返回搜索结果，可以重试或打开官网搜索。'));
+            results.append(element('p', items ? '没有找到结果，可以换个关键词。' : '平台暂时无法返回搜索结果，可以重试或打开官网搜索。'));
         }
         const list = element('ul', '', 'rymtk-music-list');
         for (const item of items || []) list.append(musicResultRow(service, initialKind, item, addAccountActions));
-        if (list.childElementCount) page.append(list);
+        if (list.childElementCount) results.append(list);
         document.body.replaceChildren(page);
     }
 
