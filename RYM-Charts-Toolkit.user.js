@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.7.3
+// @version      1.8.0
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -21,16 +21,22 @@
 
     const ITEM_SELECTOR = '.page_charts_section_charts_item';
     const MUSIC_PROVIDERS = {
-        netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get' },
-        qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg' },
+        netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get', login: 'https://music.163.com/' },
+        qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg', login: 'https://y.qq.com/n/ryqq_v2/profile' },
     };
     const MUSIC_SEARCH_HASH = '#rymtk-search';
+    const MUSIC_KINDS = {
+        song: { label: '单曲', netease: 1, qq: 0, qqResult: 'item_song', qqMid: 'mid', qqPath: 'songDetail' },
+        album: { label: '专辑', netease: 10, qq: 2, qqResult: 'item_album', qqMid: 'albummid', qqPath: 'albumDetail' },
+        artist: { label: '艺人', netease: 100, qq: 1, qqResult: 'singer', qqMid: 'singerMID', qqPath: 'singer' },
+    };
     const CHART_SECTION_SELECTOR = '#page_charts_section_charts, .page_charts_section_charts';
     const CHART_ARTIST_SELECTOR = '.page_charts_section_charts_item_credited_links_primary';
     const CHART_RANK_SELECTOR = '.page_charts_section_charts_item_rank, .page_charts_section_charts_item_number';
     const mobileChartLayout = window.matchMedia('(max-width:640px)');
     // 榜单界面只在 /charts/ 下挂载；去广告则全站生效。
     const IS_CHART_PAGE = /^\/charts(?:\/|$)/.test(location.pathname);
+    const RYM_LIST_PAGE = /^(\/list\/[^/]+\/[^/]+)(?:\/(\d+))?\/?$/;
     const MARK_KEY = 'rymtk:marks';
     const SNAPSHOT_KEY = 'rymtk:snapshots';
     const POSITION_KEY = 'rymtk:eye-position';
@@ -1172,6 +1178,13 @@
             .rymtk-music-artist {display:block;margin-top:2px;color:#9fb3cc}
             .rymtk-music-actions {display:flex;gap:6px;align-items:center}
             .rymtk-music-actions a {display:inline-flex;align-items:center;min-height:40px;padding:0 5px}
+            .rymtk-music-actions {flex-wrap:wrap}
+            .rymtk-music-detail {flex-basis:100%;min-width:0}
+            .rymtk-music-detail summary {padding:5px 0;cursor:pointer}
+            .rymtk-music-detail li {display:block}
+            .rymtk-music-detail li p {margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+            .rymtk-playlist-choices label {display:grid;gap:4px;margin:8px 0}
+            .rymtk-playlist-choices select {min-height:34px;max-width:100%}
             .rymtk-stat-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
             .rymtk-stat {padding:8px 10px;border:1px solid #2b3d55;border-radius:9px;background:#182335}
             .rymtk-stat span {display:block;color:#8fa4c0;font-size:11px}
@@ -1486,12 +1499,14 @@
         const stats = button('统计', () => showStats());
         const exportButton = button('导出', () => showExport());
         const lyricoSendButton = button('回传 Lyrico', () => handleLyricoParseClick(), 'rymtk-primary');
+        const artistSearch = button('搜索艺人', () => showArtistMusicSearch());
+        artistSearch.hidden = detectLyricoPageKind() !== 'artist';
         const random = button('随机', () => randomRow());
         const more = button('加载更多', () => loadMore());
         const snapshot = button('快照', () => showSnapshot());
         const lastfm = button('Last.fm', () => showLastfm());
         const help = button('帮助', () => showHelp());
-        tools.append(stats, exportButton, lyricoSendButton, random, more, snapshot, lastfm, help);
+        tools.append(stats, exportButton, lyricoSendButton, artistSearch, random, more, snapshot, lastfm, help);
 
         const status = element('p', '', 'rymtk-status');
         status.setAttribute('role', 'status');
@@ -2013,19 +2028,22 @@
         openPlayMenu(row, anchor);
     }
 
-    function musicSearchUrl(service, query, isAlbum) {
+    function qqMusicPayload(module, method, param, comm = {}) {
+        return {
+            comm: { ct: 19, cv: 2201, uin: 0, g_tk: 5381, format: 'json', ...comm },
+            req_0: { module, method, param },
+        };
+    }
+
+    function musicSearchUrl(service, query, kind) {
         const url = new URL(MUSIC_PROVIDERS[service].endpoint);
+        const type = MUSIC_KINDS[kind][service];
         if (service === 'netease') {
-            url.search = new URLSearchParams({ s: query, type: isAlbum ? 10 : 1, limit: 12, offset: 0 });
+            url.search = new URLSearchParams({ s: query, type, limit: 12, offset: 0 });
         } else {
-            url.searchParams.set('data', JSON.stringify({
-                comm: { ct: 19, cv: 2201, uin: 0, g_tk: 5381, format: 'json' },
-                req_0: {
-                    module: 'music.search.SearchCgiService',
-                    method: 'DoSearchForQQMusicMobile',
-                    param: { query, search_type: isAlbum ? 2 : 0, page_num: 1, num_per_page: 12 },
-                },
-            }));
+            const payload = qqMusicPayload('music.search.SearchCgiService', 'DoSearchForQQMusicMobile',
+                { query, search_type: type, page_num: 1, num_per_page: 12 });
+            url.searchParams.set('data', JSON.stringify(payload));
         }
         // Via can render the provider's own response in a tab without a cross-origin request.
         url.hash = MUSIC_SEARCH_HASH;
@@ -2034,46 +2052,584 @@
 
     function readMusicSearch(service) {
         const params = new URLSearchParams(location.search);
+        let query = '';
+        let type;
         if (service === 'netease') {
-            return { query: params.get('s') || '', isAlbum: params.get('type') === '10' };
+            query = params.get('s') || '';
+            type = Number(params.get('type'));
+        } else {
+            try {
+                const request = JSON.parse(params.get('data'))?.req_0?.param;
+                query = typeof request?.query === 'string' ? request.query : '';
+                type = request?.search_type;
+            } catch { }
         }
-        try {
-            const request = JSON.parse(params.get('data'))?.req_0?.param;
-            return { query: typeof request?.query === 'string' ? request.query : '', isAlbum: request?.search_type === 2 };
-        } catch {
-            return { query: '', isAlbum: false };
-        }
+        const kind = Object.keys(MUSIC_KINDS).find((key) => MUSIC_KINDS[key][service] === type) || 'song';
+        return { query, kind };
     }
 
-    function musicSearchResults(service, payload, isAlbum) {
+    function musicNumberId(value) {
+        const id = (typeof value === 'string' || Number.isSafeInteger(value)) ? String(value) : '';
+        return /^[1-9]\d{0,19}$/.test(id) ? id : '';
+    }
+
+    function musicItem(service, kind, row) {
+        if (!row) return null;
+        const isNetease = service === 'netease';
+        const numberId = musicNumberId(kind === 'artist' && !isNetease ? row.singerID : row.id);
+        const id = isNetease ? numberId : row[MUSIC_KINDS[kind].qqMid];
+        if (!id || (!isNetease && (typeof id !== 'string' || !/^[a-zA-Z0-9]{5,40}$/.test(id)))) return null;
+        const name = row.name ?? row.singerName;
+        const title = typeof name === 'string' ? plainText(name.replace(/<\/?em\b[^>]*>/gi, '')) : '';
+        if (!title) return null;
+        const credits = isNetease ? row.artists ?? row.ar : kind === 'album' ? row.singer_list : row.singer;
+        const artist = (Array.isArray(credits) ? credits : []).map((credit) => credit?.name)
+            .filter((value) => typeof value === 'string' && value).join(' / ');
+        const songType = Number(row.type ?? 0);
+        return { id, numberId, title, artist, songType };
+    }
+
+    function musicItems(service, kind, rows) {
+        if (!Array.isArray(rows)) return null;
+        const items = new Map();
+        for (const row of rows) {
+            const item = musicItem(service, kind, row);
+            if (item && !items.has(item.id)) items.set(item.id, item);
+        }
+        return [...items.values()];
+    }
+
+    function musicSearchResults(service, payload, kind) {
         const response = service === 'netease' ? payload : payload?.req_0;
         if (response?.code !== (service === 'netease' ? 200 : 0)) return null;
         const rows = service === 'netease'
-            ? response.result?.[isAlbum ? 'albums' : 'songs']
-            : response.data?.body?.[isAlbum ? 'item_album' : 'item_song'];
-        const idKey = service === 'netease' ? 'id' : isAlbum ? 'albummid' : 'mid';
-        const pattern = service === 'netease' ? /^[1-9]\d*$/ : /^[a-zA-Z0-9]{5,40}$/;
-        const items = [];
-        const seen = new Set();
-        for (const row of Array.isArray(rows) ? rows : []) {
-            const rawId = row?.[idKey];
-            const id = typeof rawId === 'string' || Number.isSafeInteger(rawId) ? String(rawId) : '';
-            const title = typeof row?.name === 'string' ? plainText(row.name.replace(/<\/?em\b[^>]*>/gi, '')) : '';
-            if (!pattern.test(id) || !title || seen.has(id)) continue;
-            const credits = service === 'netease' ? row.artists : isAlbum ? row.singer_list : row.singer;
-            const artist = (Array.isArray(credits) ? credits : []).map((credit) => credit?.name)
-                .filter((name) => typeof name === 'string' && name).join(' / ');
-            seen.add(id);
-            items.push({ id, title, artist });
+            ? response.result?.[`${kind}s`]
+            : response.data?.body?.[MUSIC_KINDS[kind].qqResult];
+        return musicItems(service, kind, rows ?? []);
+    }
+
+    async function musicJson(path, options = {}) {
+        const url = new URL(path, location.origin);
+        if (url.origin !== location.origin) throw new Error('音乐页请求地址不匹配。');
+        const response = await fetch(url, {
+            credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000), ...options,
+        });
+        if (!response.ok) throw new Error(`平台请求失败（HTTP ${response.status}）。`);
+        try {
+            return await response.json();
+        } catch {
+            throw new Error('平台未返回可读取的数据。');
         }
-        return items;
+    }
+
+    async function qqMusicRpc(module, method, param, auth) {
+        const url = new URL(MUSIC_PROVIDERS.qq.endpoint);
+        let result;
+        if (auth) {
+            const current = qqMusicLogin();
+            if (current?.key !== auth.key || current?.id !== auth.id) {
+                throw new Error('QQ 音乐登录状态已变化，请重新检测账号。');
+            }
+            let hash = 5381;
+            for (const char of auth.key) hash = (hash * 33 + char.charCodeAt(0)) | 0;
+            const token = hash & 0x7fffffff;
+            const comm = { ct: 20, cv: 4747474, uin: auth.id, authst: auth.key, g_tk: token,
+                g_tk_new_20200303: token, platform: 'yqq.json', tmeLoginType: auth.loginType };
+            result = await musicJson(url, {
+                method: 'POST', credentials: 'same-origin', referrerPolicy: 'origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(qqMusicPayload(module, method, param, comm)),
+            });
+        } else {
+            url.searchParams.set('data', JSON.stringify(qqMusicPayload(module, method, param)));
+            result = await musicJson(url);
+        }
+        if (result?.code !== 0 || result.req_0?.code !== 0 || Number(result.req_0.data?.code || 0) !== 0) {
+            throw new Error(`QQ 音乐请求未通过（${Number(result?.req_0?.code || result?.req_0?.data?.code || result?.code) || '未知状态'}）。`);
+        }
+        return result.req_0.data || {};
+    }
+
+    async function musicAlbumTracks(service, item) {
+        if (service === 'netease') {
+            const album = await musicJson(`/api/v1/album/${item.id}`);
+            if (album.code !== 200 || musicNumberId(album.album?.id) !== item.id) throw new Error('未确认专辑曲目。');
+            if (!Array.isArray(album.songs) || album.album.size > album.songs.length) {
+                throw new Error('网易云未返回完整曲目列表。');
+            }
+            const songs = album.songs.map((row) => musicItem(service, 'song', row));
+            if (songs.some((song) => !song)) throw new Error('网易云专辑返回了无效曲目。');
+            return songs;
+        }
+        const tracks = [];
+        let total = 1;
+        while (tracks.length < total) {
+            const page = await qqMusicRpc('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', {
+                albumMid: item.id, begin: tracks.length, num: 100,
+            });
+            if (page.albumMid !== item.id || !Number.isSafeInteger(page.totalNum) || page.totalNum < 0
+                || page.totalNum > 2000 || !Array.isArray(page.songList)) throw new Error('QQ 音乐未返回完整专辑曲目。');
+            total = page.totalNum;
+            if (!page.songList.length && tracks.length < total) throw new Error('QQ 专辑曲目读取中断。');
+            tracks.push(...page.songList.map((entry) => entry?.songInfo));
+        }
+        if (tracks.length !== total || tracks.some((row) => !row)) throw new Error('QQ 专辑曲目未完整返回。');
+        tracks.sort((a, b) => Number(a.index_cd || 0) - Number(b.index_cd || 0)
+            || Number(a.index_album || 0) - Number(b.index_album || 0));
+        const songs = tracks.map((row) => musicItem(service, 'song', row));
+        if (songs.some((song) => !song)) throw new Error('QQ 专辑返回了无效曲目。');
+        return songs;
+    }
+
+    async function musicComments(service, kind, item, page, cursor) {
+        const size = 12;
+        if (service === 'netease') {
+            const type = kind === 'album' ? 'R_AL_3_' : 'R_SO_4_';
+            const params = new URLSearchParams({ offset: page * size, limit: size, total: page === 0 });
+            const data = await musicJson(`/api/v1/resource/comments/${type}${item.numberId}?${params}`);
+            if (data.code !== 200 || !Array.isArray(data.comments)) throw new Error('网易云暂未返回评论。');
+            return {
+                items: data.comments.map((comment) => ({ name: comment?.user?.nickname, text: comment?.content })),
+                more: data.more === true && data.comments.length > 0,
+            };
+        }
+        const data = await qqMusicRpc('music.globalComment.CommentRead', 'GetNewCommentList', {
+            BizType: kind === 'album' ? 2 : 1, BizId: item.numberId, PageSize: size, PageNum: page,
+            LastCommentSeqNo: cursor, PicEnable: 1, HashTagID: '', SelfSeeEnable: 1, AudioEnable: 1,
+        });
+        const comments = data.CommentList?.Comments;
+        if (data.SubCode !== 0 || !Array.isArray(comments)) throw new Error('QQ 音乐暂未返回评论。');
+        return {
+            items: comments.map((comment) => ({ name: comment?.Nick, text: comment?.Content })),
+            more: Boolean(data.CommentList.HasMore) && comments.length > 0,
+            cursor: String(comments.at(-1)?.SeqNo || ''),
+        };
+    }
+
+    function musicDetail(label, load) {
+        const detail = element('details', '', 'rymtk-music-detail');
+        const body = element('div');
+        detail.append(element('summary', label), body);
+        async function open() {
+            body.textContent = '正在读取…';
+            try {
+                await load(body);
+            } catch (error) {
+                body.replaceChildren(element('p', error.message), button('重试', open));
+            }
+        }
+        function init() {
+            if (!detail.open) return;
+            detail.removeEventListener('toggle', init);
+            open();
+        }
+        detail.addEventListener('toggle', init);
+        return detail;
+    }
+
+    function commentDetails(service, kind, item) {
+        return musicDetail('评论', async (body) => {
+            let page = 0;
+            let cursor = '';
+            const list = element('ul', '', 'rymtk-music-list');
+            const status = element('p');
+            const more = button('加载更多评论', next);
+            async function next() {
+                more.disabled = true;
+                status.textContent = '正在读取…';
+                try {
+                    const result = await musicComments(service, kind, item, page, cursor);
+                    for (const comment of result.items) {
+                        const row = element('li');
+                        row.append(element('strong', plainText(comment.name) || '音乐用户'),
+                            element('p', typeof comment.text === 'string' ? comment.text : ''));
+                        list.append(row);
+                    }
+                    page += 1;
+                    cursor = result.cursor || '';
+                    more.hidden = !result.more;
+                    more.textContent = '加载更多评论';
+                    status.textContent = list.childElementCount ? '' : '暂无评论。';
+                } catch (error) {
+                    status.textContent = error.message;
+                    more.textContent = '重试';
+                } finally {
+                    more.disabled = false;
+                }
+            }
+            body.replaceChildren(status, list, more);
+            await next();
+        });
+    }
+
+    function musicWebLink(service, kind, item) {
+        return service === 'netease' ? `https://music.163.com/m/${kind}?id=${item.id}`
+            : `https://y.qq.com/n/ryqq/${MUSIC_KINDS[kind].qqPath}/${item.id}`;
+    }
+
+    function musicResultRow(service, kind, item, accountActions) {
+        const entry = element('li');
+        const track = element('div', '', 'rymtk-music-track');
+        track.append(element('strong', item.title));
+        if (item.artist) track.append(element('span', item.artist, 'rymtk-music-artist'));
+        const actions = element('div', '', 'rymtk-music-actions');
+        if (service === 'netease' && kind !== 'artist') {
+            const app = element('a', '在 App 打开');
+            app.href = `orpheus://${kind}/${item.id}`;
+            actions.append(app);
+        }
+        actions.append(linkElement(kind === 'artist' ? '艺人主页' : service === 'netease' ? '网页' : '网页播放',
+            musicWebLink(service, kind, item)));
+        accountActions(actions, kind, item);
+        entry.append(track, actions);
+        if (kind === 'album') {
+            entry.append(musicDetail('曲目', async (body) => {
+                const items = await musicAlbumTracks(service, item);
+                const list = element('ul', '', 'rymtk-music-list');
+                for (const song of items) list.append(musicResultRow(service, 'song', song, accountActions));
+                body.replaceChildren(items.length ? list : element('p', '这张专辑暂无曲目。'));
+            }));
+        }
+        if (item.numberId && kind !== 'artist') entry.append(commentDetails(service, kind, item));
+        return entry;
+    }
+
+    // #region 音乐平台账号
+    /*
+     * Provider adapters adapted from Ease-RYM
+     * Copyright (c) 2026 RYM × NetEase contributors
+     *
+     * Permission is hereby granted, free of charge, to any person obtaining a copy
+     * of this software and associated documentation files (the "Software"), to deal
+     * in the Software without restriction, including without limitation the rights
+     * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+     * copies of the Software, and to permit persons to whom the Software is
+     * furnished to do so, subject to the following conditions:
+     *
+     * The above copyright notice and this permission notice shall be included in all
+     * copies or substantial portions of the Software.
+     *
+     * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+     * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+     * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+     * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+     * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+     * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+     * THE SOFTWARE.
+     */
+    function musicCookie(name) {
+        const prefix = name + '=';
+        return document.cookie.split(/;\s*/).find((entry) => entry.startsWith(prefix))?.slice(prefix.length) || '';
+    }
+
+    function qqMusicLogin() {
+        const musicId = musicCookie('musicid');
+        const musicKey = musicCookie('musickey');
+        const unified = musicId && musicKey;
+        const key = unified ? musicKey : musicCookie('qm_keyst') || musicCookie('qqmusic_key') || musicCookie('wxmusickey');
+        const wechat = key.startsWith('W_X') || (!key.startsWith('Q_') && musicCookie('login_type') === '2');
+        const user = unified ? musicId : (wechat && musicCookie('wxuin')) || musicCookie('uin')
+            || musicCookie('p_uin') || musicCookie('qqmusic_uin');
+        const id = musicNumberId(user.replace(/^o?0*/, ''));
+        return id && key && !/[;\r\n]/.test(key) ? { id, key, loginType: wechat ? 1 : 2 } : null;
+    }
+
+    async function musicAccount(service, expectedId) {
+        let account;
+        if (service === 'netease') {
+            const data = await musicJson('/api/nuser/account/get', { credentials: 'same-origin' });
+            const profile = data?.profile;
+            const id = musicNumberId(profile?.userId);
+            if (id) account = { id, name: plainText(profile.nickname) || '网易云用户' };
+        } else {
+            const auth = qqMusicLogin();
+            if (auth) {
+                const data = await qqMusicRpc('music.UserInfo.userInfoServer', 'GetLoginUserInfo', {}, auth);
+                const info = data.info;
+                const actual = info?.str_musicid ?? info?.musicid ?? info?.uin ?? info?.musicId;
+                const name = plainText(info?.nick ?? info?.nickname ?? info?.name);
+                if (name && (actual === undefined || musicNumberId(actual) === auth.id)) {
+                    account = { ...auth, name, euin: info.encryptUin || info.encrypt_uin || info.euin || auth.id };
+                }
+            }
+        }
+        if (!account) throw new Error('未检测到可用账号。请在同一浏览器登录官网后重试。');
+        if (expectedId && account.id !== expectedId) throw new Error('登录账号已变化，请重新选择操作。');
+        return account;
+    }
+
+    async function neteaseMusicPost(path, params) {
+        // Ease-RYM 的网易云 Web 请求协议，凭据由浏览器附在同源请求中。
+        const encoder = new TextEncoder();
+        const iv = encoder.encode('0102030405060708');
+        const secret = [...crypto.getRandomValues(new Uint8Array(16))]
+            .map((byte) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[byte & 63]).join('');
+        async function encrypt(value, key) {
+            const imported = await crypto.subtle.importKey('raw', encoder.encode(key), 'AES-CBC', false, ['encrypt']);
+            const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, imported, encoder.encode(value)));
+            return btoa(Array.from(ciphertext, (byte) => String.fromCharCode(byte)).join(''));
+        }
+        const modulus = BigInt('0xe0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7');
+        let base = 0n;
+        for (const byte of encoder.encode(secret).reverse()) base = (base << 8n) | BigInt(byte);
+        let encoded = 1n;
+        for (let exponent = 65537; exponent > 0; exponent >>= 1) {
+            if (exponent & 1) encoded = (encoded * base) % modulus;
+            base = (base * base) % modulus;
+        }
+        const csrfToken = musicCookie('__csrf');
+        const json = JSON.stringify({ ...params, csrf_token: csrfToken });
+        const encrypted = await encrypt(await encrypt(json, '0CoJUm6Qyw8W8jud'), secret);
+        const response = await musicJson(`/weapi${path}?${new URLSearchParams({ csrf_token: csrfToken })}`, {
+            method: 'POST', credentials: 'same-origin', referrerPolicy: 'origin',
+            body: new URLSearchParams({ params: encrypted, encSecKey: encoded.toString(16).padStart(256, '0') }),
+        });
+        if (response.code !== 200) throw new Error(`网易云未确认操作（${Number(response.code) || '未知状态'}）。`);
+        return response;
+    }
+
+    async function musicOwnedPlaylists(service, account) {
+        if (service === 'qq') {
+            const data = await qqMusicRpc('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin: account.id }, account);
+            if (!Array.isArray(data.v_playlist) || data.bFinish === false || data.bFinish === 0) throw new Error('QQ 歌单列表未完整返回。');
+            return data.v_playlist.map((item) => ({
+                owner: String(item.uin), id: musicNumberId(item.tid ?? item.id), dirId: Number(item.dirId ?? item.dirid),
+                name: plainText(item.dirName || item.name || item.title) || '未命名歌单',
+            })).filter((item) => item.owner === account.id && item.id && Number.isSafeInteger(Number(item.id))
+                && Number.isSafeInteger(item.dirId) && item.dirId > 0);
+        }
+        const playlists = [];
+        let offset = 0;
+        for (let page = 0; page < 50; page++) {
+            const data = await neteaseMusicPost('/user/playlist', { uid: account.id, offset, limit: 50, includeVideo: false });
+            if (!Array.isArray(data.playlist)) throw new Error('网易云未返回歌单列表。');
+            for (const item of data.playlist) {
+                const id = musicNumberId(item.id);
+                if (id && String(item.creator?.userId ?? item.userId) === account.id) {
+                    playlists.push({ id, name: plainText(item.name) || '未命名歌单' });
+                }
+            }
+            if (!data.more) return playlists;
+            if (!data.playlist.length) break;
+            offset += data.playlist.length;
+        }
+        throw new Error('网易云歌单列表未完整返回，请在官网查看。');
+    }
+
+    async function musicPlaylistSongIds(service, account, playlist) {
+        if (service === 'netease') {
+            const { playlist: data } = await neteaseMusicPost('/v3/playlist/detail', { id: playlist.id, n: 0, s: 0 });
+            if (musicNumberId(data?.id) !== playlist.id
+                || String(data.creator?.userId ?? data.userId) !== account.id || !Array.isArray(data.trackIds)
+                || !Number.isSafeInteger(data.trackCount) || data.trackIds.length < data.trackCount) {
+                throw new Error('无法确认网易云歌单归属和完整曲目。');
+            }
+            const ids = data.trackIds.map((track) => musicNumberId(track?.id));
+            if (ids.some((id) => !id)) throw new Error('网易云歌单包含无法核对的曲目。');
+            return new Set(ids);
+        }
+        const ids = new Set();
+        let total = 1;
+        let begin = 0;
+        while (begin < total) {
+            const data = await qqMusicRpc('music.srfDissInfo.DissInfo', 'CgiGetDiss', {
+                disstid: Number(playlist.id), dirid: playlist.dirId, song_begin: begin, song_num: 100,
+                tag: 0, userinfo: 1, orderlist: 1, onlysonglist: 0,
+            }, account);
+            if (!Array.isArray(data.songlist) || !Number.isSafeInteger(data.total_song_num)
+                || data.total_song_num < 0 || data.total_song_num > 20000) throw new Error('QQ 歌单曲目未完整返回。');
+            total = data.total_song_num;
+            if (!data.songlist.length && begin < total) throw new Error('QQ 歌单曲目读取中断。');
+            for (const song of data.songlist) {
+                const id = musicNumberId(song?.id);
+                if (!id) throw new Error('QQ 歌单包含无法核对的曲目。');
+                ids.add(id);
+            }
+            begin += data.songlist.length;
+        }
+        if (begin !== total) throw new Error('QQ 歌单曲目数量在读取期间发生变化。');
+        return ids;
+    }
+
+    function qqPlaylistSong(item) {
+        const songId = Number(item.numberId);
+        if (!Number.isSafeInteger(songId) || songId < 1 || !Number.isSafeInteger(item.songType) || item.songType < 0) {
+            throw new Error('QQ 音乐曲目缺少有效编号或类型。');
+        }
+        return { songId, songType: [0, 1].includes(item.songType) ? 0 : [5, 111, 112, 113].includes(item.songType) ? item.songType : 1 };
+    }
+
+    async function saveMusicItem(service, kind, item, expectedId) {
+        const account = await musicAccount(service, expectedId);
+        if (service === 'netease') {
+            if (kind === 'song') await neteaseMusicPost('/radio/like', { trackId: item.numberId, like: true, alg: 'itembased', time: 3 });
+            else await neteaseMusicPost(`/${kind}/sub`, { id: item.numberId, ...(kind === 'artist' ? { artistId: item.numberId } : {}) });
+            return;
+        }
+        if (kind === 'artist') {
+            await qqMusicRpc('Concern.ConcernSystemServer', 'cgi_concern_user_v2', {
+                opertype: 0, source: 0, userinfo: { usertype: 1, userid: item.id }, encrypt_singerid: 1,
+            }, account);
+        } else if (kind === 'album') {
+            const albumId = Number(item.numberId);
+            if (!Number.isSafeInteger(albumId) || albumId < 1) throw new Error('QQ 音乐专辑编号无效。');
+            const result = await qqMusicRpc('music.musicasset.AlbumFavWrite', 'FavAlbum', { v_albumId: [albumId] }, account);
+            if (result.result !== 0 || !Array.isArray(result.v_failedAlbumId) || result.v_failedAlbumId.length) {
+                throw new Error('QQ 未确认专辑收藏。');
+            }
+        } else {
+            await addQQSongs(account, { dirId: 201 }, [item]);
+        }
+    }
+
+    async function addQQSongs(account, playlist, songs) {
+        const result = await qqMusicRpc('music.musicasset.PlaylistDetailWrite', 'AddSonglist', {
+            dirId: playlist.dirId, ...(playlist.id ? { tid: Number(playlist.id) } : {}),
+            bFmtUtf8: true, v_songInfo: songs.map(qqPlaylistSong),
+        }, account);
+        if (result.retCode !== 0) throw new Error('QQ 未确认加入歌单。');
+    }
+
+    async function addMusicToPlaylist(service, kind, item, expectedId, selected) {
+        const tracks = kind === 'album' ? await musicAlbumTracks(service, item) : [item];
+        if (!tracks.length || tracks.some((track) => !track.numberId)) throw new Error('请选择包含有效曲目的条目。');
+        const unique = [...new Map(tracks.map((track) => [track.numberId, track])).values()];
+        if (unique.length > 1000) throw new Error('这张专辑曲目过多，请在官网添加。');
+        if (service === 'qq') unique.forEach(qqPlaylistSong);
+        const account = await musicAccount(service, expectedId);
+        const playlists = await musicOwnedPlaylists(service, account);
+        const playlist = playlists.find((choice) => choice.id === selected.id && choice.dirId === selected.dirId);
+        if (!playlist) throw new Error('该歌单已不属于当前账号，请重新选择。');
+        const existing = await musicPlaylistSongIds(service, account, playlist);
+        const pending = unique.filter((track) => !existing.has(track.numberId));
+        if (!pending.length) return `「${playlist.name}」已有全部所选曲目。`;
+        if (service === 'netease') {
+            await musicAccount(service, expectedId);
+            await neteaseMusicPost('/playlist/manipulate/tracks', {
+                op: 'add', pid: playlist.id, trackIds: JSON.stringify(pending.map((track) => track.numberId)), imme: true,
+            });
+        } else {
+            for (let index = 0; index < pending.length; index += 50) {
+                const active = await musicAccount(service, expectedId);
+                await addQQSongs(active, playlist, pending.slice(index, index + 50));
+            }
+        }
+        const after = await musicPlaylistSongIds(service, await musicAccount(service, expectedId), playlist);
+        if (!pending.every((track) => after.has(track.numberId))) throw new Error('平台已接收请求，歌单曲目尚未全部核对。');
+        return `已在「${playlist.name}」核对 ${pending.length} 首新增曲目。`;
+    }
+
+    function musicAccountControls(service, page) {
+        const accountRow = element('div', '', 'rymtk-music-actions');
+        const status = element('span');
+        status.setAttribute('role', 'status');
+        let writing = false;
+        async function detect() {
+            status.textContent = '正在检测…';
+            try {
+                const account = await musicAccount(service);
+                status.textContent = `已登录 ${account.name}`;
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        }
+        accountRow.append(linkElement('官网登录', MUSIC_PROVIDERS[service].login), button('检测登录', detect), status);
+        page.append(accountRow);
+
+        function showAction(label, kind, item, toPlaylist) {
+            openModal(label, (body) => {
+                const message = element('p', '正在检测官网登录…');
+                message.setAttribute('role', 'status');
+                body.append(element('p', item.title), message);
+                async function prepare() {
+                    try {
+                        const account = await musicAccount(service);
+                        const playlists = toPlaylist ? await musicOwnedPlaylists(service, account) : [];
+                        if (!body.isConnected) return;
+                        message.textContent = `账号 ${account.name}`;
+                        if (toPlaylist && !playlists.length) {
+                            message.textContent = '当前账号没有可写入的自建歌单。';
+                            return;
+                        }
+                        const target = element('select');
+                        target.setAttribute('aria-label', '目标歌单');
+                        const placeholder = element('option', '选择自建歌单');
+                        placeholder.value = '';
+                        target.append(placeholder);
+                        for (const playlist of playlists) {
+                            const option = element('option', playlist.name);
+                            option.value = playlist.id;
+                            target.append(option);
+                        }
+                        const confirm = button(`确认${label}`, async () => {
+                            if (writing) {
+                                message.textContent = '另一项账号操作正在提交，请稍后重试。';
+                                return;
+                            }
+                            writing = true;
+                            confirm.disabled = true;
+                            target.disabled = true;
+                            message.textContent = '正在提交…';
+                            try {
+                                if (toPlaylist) {
+                                    const playlist = playlists.find((choice) => choice.id === target.value);
+                                    if (!playlist) throw new Error('请选择歌单。');
+                                    status.textContent = await addMusicToPlaylist(service, kind, item, account.id, playlist);
+                                } else {
+                                    await saveMusicItem(service, kind, item, account.id);
+                                    status.textContent = `平台已接受请求：${label}「${item.title}」。`;
+                                }
+                            } catch (error) {
+                                status.textContent = `${error.message} 请先在官网核对，再决定是否重试。`;
+                            } finally {
+                                writing = false;
+                            }
+                            message.textContent = status.textContent;
+                        });
+                        if (toPlaylist) {
+                            confirm.disabled = true;
+                            target.addEventListener('change', () => { confirm.disabled = !target.value; });
+                            body.append(field(kind === 'album' ? '添加整张专辑到' : '添加选中曲目到', target));
+                        }
+                        body.append(confirm);
+                    } catch (error) {
+                        message.textContent = error.message;
+                        body.append(linkElement('打开官网登录', MUSIC_PROVIDERS[service].login));
+                    }
+                }
+                queueMicrotask(prepare);
+            });
+        }
+
+        return (container, kind, item) => {
+            if (!item.numberId) return;
+            const name = kind === 'artist' ? '关注' : '收藏';
+            container.append(button(name, () => showAction(name, kind, item, false)));
+            if (kind !== 'artist') container.append(button('加入歌单', () => showAction('加入歌单', kind, item, true)));
+        };
+    }
+    // #endregion
+
+    function showArtistMusicSearch() {
+        const name = pageArtistName();
+        if (!name) {
+            flash('没有识别到当前页面的艺人名称。');
+            return;
+        }
+        openModal('搜索艺人', (body) => {
+            const actions = element('div', '', 'rymtk-music-actions');
+            for (const [service, provider] of Object.entries(MUSIC_PROVIDERS)) {
+                actions.append(linkElement(provider.label, musicSearchUrl(service, name.slice(0, 200), 'artist'), 'rymtk-button'));
+            }
+            body.append(element('p', name), actions);
+        });
     }
 
     function renderMusicSearchPage(service) {
-        const { query, isAlbum } = readMusicSearch(service);
+        const { query, kind: initialKind } = readMusicSearch(service);
         let items = null;
         try {
-            items = musicSearchResults(service, JSON.parse(document.body.textContent), isAlbum);
+            items = musicSearchResults(service, JSON.parse(document.body.textContent), initialKind);
         } catch { }
 
         const { label } = MUSIC_PROVIDERS[service];
@@ -2096,49 +2652,33 @@
         input.setAttribute('aria-label', '歌手和标题');
         const kind = element('select');
         kind.setAttribute('aria-label', '搜索类型');
-        for (const [value, name] of [['song', '单曲'], ['album', '专辑']]) {
-            const option = element('option', name);
+        for (const [value, type] of Object.entries(MUSIC_KINDS)) {
+            const option = element('option', type.label);
             option.value = value;
             kind.append(option);
         }
-        kind.value = isAlbum ? 'album' : 'song';
+        kind.value = initialKind;
         const submit = element('button', '搜索');
         submit.type = 'submit';
         form.append(input, kind, submit);
         form.addEventListener('submit', (event) => {
             event.preventDefault();
             const keyword = input.value.trim();
-            if (keyword) location.assign(musicSearchUrl(service, keyword, kind.value === 'album'));
+            if (keyword) location.assign(musicSearchUrl(service, keyword, kind.value));
         });
         page.append(head, form);
 
         const encoded = encodeURIComponent(query);
         const officialUrl = service === 'netease'
-            ? `https://music.163.com/#/search?s=${encoded}&type=${isAlbum ? 10 : 1}`
-            : `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${isAlbum ? 8 : 0}`;
+            ? `https://music.163.com/#/search?s=${encoded}&type=${MUSIC_KINDS[initialKind].netease}`
+            : `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${{ song: 0, album: 8, artist: 9 }[initialKind]}`;
         page.append(linkElement('官网搜索', officialUrl));
+        const addAccountActions = musicAccountControls(service, page);
         if (!items?.length) {
             page.append(element('p', items ? '没有找到结果，可以换个关键词。' : '平台暂时无法返回搜索结果，可以重试或打开官网搜索。'));
         }
         const list = element('ul', '', 'rymtk-music-list');
-        for (const item of items || []) {
-            const entry = element('li');
-            const track = element('div', '', 'rymtk-music-track');
-            track.append(element('strong', item.title));
-            if (item.artist) track.append(element('span', item.artist, 'rymtk-music-artist'));
-            const actions = element('div', '', 'rymtk-music-actions');
-            if (service === 'netease') {
-                const type = isAlbum ? 'album' : 'song';
-                const app = element('a', '在 App 打开');
-                app.href = `orpheus://${type}/${item.id}`;
-                actions.append(app, linkElement('网页', `https://music.163.com/m/${type}?id=${item.id}`));
-            } else {
-                const type = isAlbum ? 'albumDetail' : 'songDetail';
-                actions.append(linkElement('网页播放', `https://y.qq.com/n/ryqq/${type}/${item.id}`));
-            }
-            entry.append(track, actions);
-            list.append(entry);
-        }
+        for (const item of items || []) list.append(musicResultRow(service, initialKind, item, addAccountActions));
         if (list.childElementCount) page.append(list);
         document.body.replaceChildren(page);
     }
@@ -2150,8 +2690,8 @@
         const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
         const titlePath = encodeURIComponent(data.title).replace(/%20/g, '+');
         return [
-            [MUSIC_PROVIDERS.netease.label, query && musicSearchUrl('netease', query.slice(0, 200), isRelease)],
-            [MUSIC_PROVIDERS.qq.label, query && musicSearchUrl('qq', query.slice(0, 200), isRelease)],
+            [MUSIC_PROVIDERS.netease.label, query && musicSearchUrl('netease', query.slice(0, 200), isRelease ? 'album' : 'song')],
+            [MUSIC_PROVIDERS.qq.label, query && musicSearchUrl('qq', query.slice(0, 200), isRelease ? 'album' : 'song')],
             ['YouTube', `https://www.youtube.com/results?search_query=${encoded}`],
             ['YouTube Music', `https://music.youtube.com/search?q=${encoded}`],
             ['Spotify', `https://open.spotify.com/search/${encoded}`],
@@ -2594,11 +3134,202 @@
                 closeModal();
                 await sendToLyrico(parseChartForLyrico(selected));
             });
-            tools.append(copy, toLyrico, save);
+            const playlist = button('生成歌单文本', () => showPlaylistExport(collect()));
+            tools.append(copy, toLyrico, save, playlist);
+            if (RYM_LIST_PAGE.test(location.pathname)) tools.append(button('导出整份 RYM 清单', showWholeRymListExport));
 
             scope.addEventListener('change', refresh);
             formatSelect.addEventListener('change', refresh);
             body.append(controls, info, preview, tools);
+            refresh();
+        });
+    }
+
+    function rymTracklistTitle(item) {
+        return cleanText(item.querySelector('.tracklist_title a.song[itemprop="name"], .tracklist_title a.song'))
+            || cleanText(item.querySelector('.tracklist_title'));
+    }
+
+    function readRymListEntries(doc, base) {
+        const container = doc.querySelector('#list_items, #user_list, .list_table, .list_items, .list_entries');
+        const entries = new Map();
+        for (const link of (container || doc).querySelectorAll(GENERIC_LINK_SELECTOR)) {
+            if (link.closest('.list_item_comment, .list_comment, .list_notes, .list_description')) continue;
+            const row = link.closest(container ? '.list_item, .list_entry, tr, li' : '.list_item, .list_entry');
+            if (!row || entries.has(row) || row.closest('header, footer, nav')) continue;
+            let url;
+            try { url = new URL(link.getAttribute('href'), base); } catch { continue; }
+            const key = url.pathname.replace(/\/+$/, '');
+            if (!/^\/(song|release)\//.test(key) || url.origin !== base.origin) continue;
+            const title = cleanText(link) || plainText(link.getAttribute('title'));
+            if (!title) continue;
+            const artistLinks = [...row.querySelectorAll('a[href*="/artist/"]')].map(cleanText).filter(Boolean);
+            const artist = [...new Set(artistLinks)].join(' / ') || cleanText(row.querySelector('.list_artist'))
+                || cleanText([...row.querySelectorAll('h2, h3, h4')].find((head) => !head.contains(link)));
+            entries.set(row, { data: { key, url: url.href, title, artist } });
+        }
+        return [...entries.values()];
+    }
+
+    function nextRymListPage(doc, current, listPath) {
+        const currentPage = Number(current.pathname.match(RYM_LIST_PAGE)?.[2] || current.searchParams.get('page') || 1);
+        let next = null;
+        let nextNumber = Infinity;
+        for (const anchor of doc.querySelectorAll('a[href]')) {
+            let url;
+            try { url = new URL(anchor.getAttribute('href'), current); } catch { continue; }
+            const match = url.pathname.match(RYM_LIST_PAGE);
+            const number = Number(match?.[2] || url.searchParams.get('page') || 1);
+            if (url.origin === current.origin && match?.[1] === listPath
+                && Number.isSafeInteger(number) && number > currentPage && number < nextNumber) {
+                const numberedPath = match[2] ? `${listPath}/${number}/` : `${listPath}/?page=${number}`;
+                next = new URL(numberedPath, current.origin);
+                nextNumber = number;
+            }
+        }
+        return next;
+    }
+
+    function showWholeRymListExport() {
+        const listPath = location.pathname.match(RYM_LIST_PAGE)?.[1];
+        if (!listPath) return;
+        openModal('读取整份 RYM 清单', (body) => {
+            const status = element('p', '正在读取第 1 页…');
+            status.setAttribute('role', 'status');
+            body.append(status);
+            async function load() {
+                const rows = [];
+                let next = new URL(listPath + '/', location.origin);
+                try {
+                    for (let count = 1; next && count <= 100; count++) {
+                        if (!body.isConnected) return;
+                        status.textContent = `正在读取第 ${count} 页，已取得 ${rows.length} 条…`;
+                        const response = await fetch(next, { credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(12000) });
+                        if (!response.ok) throw new Error(`RYM 清单读取失败（HTTP ${response.status}）。`);
+                        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+                        const entries = readRymListEntries(doc, next);
+                        if (!entries.length) throw new Error('这一页未找到音乐条目，请在 RYM 核对访问状态。');
+                        rows.push(...entries);
+                        next = nextRymListPage(doc, next, listPath);
+                        if (next) await wait(450);
+                    }
+                    if (next) throw new Error('清单超过 100 页，已停止读取。');
+                    if (body.isConnected) showPlaylistExport(rows);
+                } catch (error) {
+                    status.textContent = error.message;
+                    if (rows.length && body.isConnected) body.append(button('导出已读取条目', () => showPlaylistExport(rows)));
+                }
+            }
+            queueMicrotask(load);
+        });
+    }
+
+    async function playlistReleaseTracks(url) {
+        if (url.origin !== location.origin || !/^\/release\//.test(url.pathname)) {
+            throw new Error('缺少可读取的 RYM 专辑链接。');
+        }
+        const response = await fetch(url, {
+            credentials: 'same-origin', signal: AbortSignal.timeout(12000),
+        });
+        if (!response.ok || new URL(response.url).origin !== location.origin) {
+            throw new Error(`专辑页无法读取（HTTP ${response.status}）。`);
+        }
+        const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const items = [...doc.querySelectorAll('ul#tracks li')];
+        const tracks = items.map((item) => ({
+            title: rymTracklistTitle(item),
+            artist: cleanText(item.querySelector('.tracklist_artist, [itemprop="byArtist"]')),
+        })).filter((item) => item.title);
+        if (!tracks.length) throw new Error('未找到曲目表，请打开 RYM 专辑页核对。');
+        return tracks;
+    }
+
+    function showPlaylistExport(rows) {
+        openModal('生成歌单文本', (body) => {
+            const entries = rows.map(({ data }) => {
+                const song = /^\/(?:release\/)?song\//.test(data.key);
+                const album = !song && /^\/release\//.test(data.key);
+                return { data, album, selected: song && data.title && data.artist
+                    ? { title: data.title, artist: data.artist } : null };
+            });
+            const info = element('p');
+            info.setAttribute('role', 'status');
+            const preview = element('textarea', '', 'rymtk-export-preview');
+            preview.readOnly = true;
+            preview.rows = 8;
+            preview.style.width = '100%';
+            preview.setAttribute('aria-label', '歌单文本预览');
+            const controls = element('div', '', 'rymtk-tools');
+            const load = button('读取专辑曲目', loadTracks);
+            const copy = button('复制歌单文本', async () => {
+                const ok = await copyText(preview.value);
+                flash(ok ? '歌单文本已复制。' : '复制失败，可在预览里手动选择。');
+            });
+            const save = button('下载 TXT', () => download(preview.value, exportFilename('playlist.txt'), 'text/plain;charset=utf-8'));
+            controls.append(load, copy, save);
+            const choices = element('div', '', 'rymtk-playlist-choices');
+            for (const entry of entries.filter((record) => record.album)) {
+                const field = element('div');
+                const name = [entry.data.artist, entry.data.title].filter(Boolean).join(' – ');
+                const label = element('label');
+                const select = element('select');
+                select.hidden = true;
+                const status = element('p', '待读取曲目。');
+                label.append(element('strong', name), select);
+                field.append(label, status);
+                choices.append(field);
+                entry.select = select;
+                entry.status = status;
+            }
+            body.append(info, controls, preview, choices);
+
+            function refresh() {
+                const lines = entries.filter((entry) => entry.selected?.title && entry.selected?.artist)
+                    .map(({ selected }) => `${plainText(selected.title)} - ${plainText(selected.artist)}`);
+                preview.value = lines.join('\n');
+                copy.disabled = save.disabled = !lines.length;
+                info.textContent = `已生成 ${lines.length} 首 · 未选入 ${entries.length - lines.length} 条`;
+            }
+
+            async function loadTracks() {
+                load.disabled = true;
+                for (const entry of entries.filter((record) => record.album && !record.tracks)) {
+                    if (!body.isConnected) return;
+                    const { data, select, status } = entry;
+                    status.textContent = '正在读取…';
+                    try {
+                        const tracks = await playlistReleaseTracks(new URL(data.url, location.origin));
+                        if (!body.isConnected) return;
+                        entry.tracks = tracks;
+                        const skip = element('option', '跳过此专辑');
+                        skip.value = '-1';
+                        select.append(skip);
+                        tracks.forEach((track, index) => {
+                            const option = element('option', track.title);
+                            option.value = String(index);
+                            select.append(option);
+                        });
+                        select.hidden = false;
+                        status.hidden = true;
+                        function choose() {
+                            const track = tracks[Number(select.value)];
+                            entry.selected = track ? { title: track.title, artist: track.artist || data.artist } : null;
+                            refresh();
+                        }
+                        select.addEventListener('change', choose);
+                        select.value = '0';
+                        choose();
+                    } catch (error) {
+                        status.textContent = error.message;
+                    }
+                    await wait(450);
+                }
+                const unresolved = entries.some((entry) => entry.album && !entry.tracks);
+                load.textContent = unresolved ? '重试未读取专辑' : '专辑曲目已读取';
+                load.disabled = !unresolved;
+            }
+
+            load.hidden = !entries.some((entry) => entry.album);
             refresh();
         });
     }
@@ -2785,8 +3516,7 @@
 
         const tracks = [];
         document.querySelectorAll('ul#tracks li').forEach((item, index) => {
-            const trackTitle = cleanText(item.querySelector('.tracklist_title a.song[itemprop="name"], .tracklist_title a.song'))
-                || cleanText(item.querySelector('.tracklist_title'));
+            const trackTitle = rymTracklistTitle(item);
             if (!trackTitle) return;
             const trackLabel = cleanText(item.querySelector('.tracklist_num')) || String(index + 1);
             const numericIdx = Number.parseInt(trackLabel, 10);
@@ -3476,7 +4206,7 @@
         const lyricoKind = detectLyricoPageKind();
         const isLyricoEntityPage = lyricoKind === 'artist' || lyricoKind === 'album' || lyricoKind === 'song';
         state.lists = detectLists();
-        if (state.lists.length || IS_CHART_PAGE || isLyricoEntityPage) {
+        if (state.lists.length || IS_CHART_PAGE || isLyricoEntityPage || RYM_LIST_PAGE.test(location.pathname)) {
             if (!state.lists.length && IS_CHART_PAGE) {
                 // 榜单条目可能稍后才渲染，先占位，稍后再扫。
                 state.lists.push({ type: 'charts', selector: ITEM_SELECTOR, label: '榜单', display: '榜单', count: 0 });
