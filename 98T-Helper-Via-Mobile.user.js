@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.97
+// @version      1.2.7.98
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.97";
+    const scriptVer = "v1.2.7.98";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -5779,6 +5779,11 @@
 
     const quickReplyHash = "#bgsh-quick-reply";
     const quickReplyReturnKey = "bgshQuickReplyReturn";
+    const quickReplyReturnStoreKey = "bgshQuickReplyReturnStore";
+    const QUICK_REPLY_PENDING_TTL_MS = 10 * 60 * 1000;
+    const QUICK_REPLY_SUBMITTED_TTL_MS = 2 * 60 * 1000;
+    const QUICK_REPLY_STORE_MAX_ENTRIES = 20;
+    let activeQuickReplyPending = null;
     let quickReplyConfirmationObserver;
     let quickReplyConfirmationTimer;
 
@@ -5805,16 +5810,163 @@
         return firstPage;
     }
 
-    function readQuickReplyReturn() {
-        try { return JSON.parse(sessionStorage.getItem(quickReplyReturnKey) || "null"); }
-        catch { return null; }
+    function createQuickReplyToken() {
+        return Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
+    }
+
+    function buildQuickReplyHash(token) {
+        return token ? `${quickReplyHash}=${token}` : quickReplyHash;
+    }
+
+    function parseQuickReplyHash(hash) {
+        if (hash === quickReplyHash) return { isQuickReply: true, token: "" };
+        const match = typeof hash === "string" && hash.match(/^#bgsh-quick-reply=([a-z0-9_-]{4,32})$/i);
+        return match ? { isQuickReply: true, token: match[1] } : { isQuickReply: false, token: "" };
+    }
+
+    function isQuickReplyEntryFresh(entry, now = Date.now(), ttlOverride = 0) {
+        if (!entry || !Number.isFinite(entry.at)) return false;
+        const age = now - entry.at;
+        const ttl = ttlOverride || (entry.submitted ? QUICK_REPLY_SUBMITTED_TTL_MS : QUICK_REPLY_PENDING_TTL_MS);
+        return age >= -60 * 1000 && age <= ttl;
+    }
+
+    function normalizeQuickReplyEntry(raw) {
+        if (!raw || typeof raw !== "object") return null;
+        const tid = typeof raw.tid === "string" ? raw.tid : "";
+        const url = typeof raw.url === "string" ? raw.url : "";
+        if (!/^[1-9]\d*$/.test(tid) || !url || !Number.isFinite(raw.at)) return null;
+        let origin = typeof raw.origin === "string" ? raw.origin : "";
+        if (!origin) {
+            try { origin = new URL(url).origin; } catch { return null; }
+        }
+        const id = typeof raw.id === "string" && /^[a-z0-9_-]{4,32}$/i.test(raw.id) ? raw.id : "";
+        const source = raw.source === "reply-page" || raw.source === "modal" ? raw.source : "";
+        return { id, origin, tid, url, at: raw.at, submitted: raw.submitted === true, source };
+    }
+
+    function readSessionQuickReplyReturn() {
+        try {
+            const raw = JSON.parse(sessionStorage.getItem(quickReplyReturnKey) || "null");
+            if (!raw) return null;
+            const entry = normalizeQuickReplyEntry(raw);
+            if (!entry || !isQuickReplyEntryFresh(entry)) {
+                sessionStorage.removeItem(quickReplyReturnKey);
+                return null;
+            }
+            return entry;
+        } catch { return null; }
+    }
+
+    function writeSessionQuickReplyReturn(entry) {
+        try {
+            if (entry) sessionStorage.setItem(quickReplyReturnKey, JSON.stringify(entry));
+            else sessionStorage.removeItem(quickReplyReturnKey);
+        } catch { /* 原站仍可正常提交。 */ }
+    }
+
+    function writeQuickReplyStore(store) {
+        const now = Date.now();
+        const entries = Object.values(store)
+            .map(normalizeQuickReplyEntry)
+            .filter(entry => entry && entry.id && isQuickReplyEntryFresh(entry, now))
+            .sort((a, b) => b.at - a.at)
+            .slice(0, QUICK_REPLY_STORE_MAX_ENTRIES);
+        try {
+            if (!entries.length) {
+                if (typeof GM_deleteValue === "function") GM_deleteValue(quickReplyReturnStoreKey);
+                else GM_setValue(quickReplyReturnStoreKey, "");
+                return;
+            }
+            const next = Object.fromEntries(entries.map(entry => [entry.id, entry]));
+            GM_setValue(quickReplyReturnStoreKey, JSON.stringify(next));
+        } catch { /* 存储不可用时退回 sessionStorage / 兜底逻辑。 */ }
+    }
+
+    function readQuickReplyStore() {
+        let raw;
+        try {
+            const saved = GM_getValue(quickReplyReturnStoreKey, "");
+            if (!saved) return {};
+            raw = typeof saved === "string" ? JSON.parse(saved) : saved;
+        } catch { return {}; }
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            writeQuickReplyStore({});
+            return {};
+        }
+        const now = Date.now();
+        const pruned = {};
+        let dirty = false;
+        for (const [key, value] of Object.entries(raw)) {
+            const entry = normalizeQuickReplyEntry(value);
+            if (entry && entry.id && entry.id === key && isQuickReplyEntryFresh(entry, now)) {
+                pruned[entry.id] = entry;
+            } else {
+                dirty = true;
+            }
+        }
+        if (dirty) writeQuickReplyStore(pruned);
+        return pruned;
     }
 
     function saveQuickReplyReturn(value) {
-        try {
-            if (value) sessionStorage.setItem(quickReplyReturnKey, JSON.stringify(value));
-            else sessionStorage.removeItem(quickReplyReturnKey);
-        } catch { /* 原站仍可正常提交。 */ }
+        if (!value) {
+            activeQuickReplyPending = null;
+            writeSessionQuickReplyReturn(null);
+            return;
+        }
+        const entry = normalizeQuickReplyEntry(value);
+        if (!entry) return;
+        if (!entry.id) entry.id = createQuickReplyToken();
+        writeSessionQuickReplyReturn(entry);
+        const store = readQuickReplyStore();
+        store[entry.id] = entry;
+        writeQuickReplyStore(store);
+    }
+
+    function clearQuickReplyReturn(entry) {
+        if (!entry) {
+            activeQuickReplyPending = null;
+            writeSessionQuickReplyReturn(null);
+            return;
+        }
+        const sameRecord = candidate => Boolean(
+            candidate &&
+            ((entry.id && candidate.id === entry.id) ||
+             (!entry.id && candidate.tid === entry.tid && candidate.at === entry.at))
+        );
+        if (sameRecord(activeQuickReplyPending)) activeQuickReplyPending = null;
+        if (sameRecord(readSessionQuickReplyReturn())) writeSessionQuickReplyReturn(null);
+        if (entry.id) {
+            const store = readQuickReplyStore();
+            if (Object.prototype.hasOwnProperty.call(store, entry.id)) {
+                delete store[entry.id];
+                writeQuickReplyStore(store);
+            }
+        }
+    }
+
+    function findQuickReplyReturn({ origin = location.origin, tid = "", token = "", submittedOnly = false, includeGM = true } = {}) {
+        const matches = entry => Boolean(
+            entry &&
+            entry.origin === origin &&
+            (!tid || entry.tid === tid) &&
+            (!submittedOnly || entry.submitted) &&
+            isQuickReplyEntryFresh(entry)
+        );
+        const local = readSessionQuickReplyReturn();
+        if (token) {
+            if (matches(local) && local.id === token) return { entry: local, from: "session" };
+            if (includeGM) {
+                const store = readQuickReplyStore();
+                if (matches(store[token])) return { entry: store[token], from: "gm" };
+            }
+        }
+        if (matches(local)) return { entry: local, from: "session" };
+        if (!includeGM) return null;
+        const store = readQuickReplyStore();
+        const candidates = Object.values(store).filter(matches).sort((a, b) => b.at - a.at);
+        return candidates.length ? { entry: candidates[0], from: "gm" } : null;
     }
 
     function getPendingQuickReplyDestination(pending, origin) {
@@ -5824,19 +5976,48 @@
         return getFirstThreadPageUrl(stored, pending.tid, stored.searchParams.get("mobile"));
     }
 
+    function isAllowedReplyLanding(page, entry, navType) {
+        if (navType === "back_forward") return false;
+        if (entry.source !== "reply-page") return true;
+        if (navType === "reload") return false;
+        if (!document.referrer) return true;
+        let ref;
+        try { ref = new URL(document.referrer); } catch { return true; }
+        if (ref.origin !== page.origin) return false;
+        if (ref.pathname === "/" && !ref.search) return true;
+        if (ref.pathname === "/forum.php") {
+            const mod = ref.searchParams.get("mod");
+            if (mod === "post" && ref.searchParams.get("action") === "reply") return true;
+            if (mod === "redirect") return true;
+        }
+        if (getPostPageTid(ref) === entry.tid) {
+            const hasReplyLandingMarker = ["pid", "rpid", "goto", "_dsign"].some(name => page.searchParams.has(name)) ||
+                /^#(?:pid|post_)\d+$/i.test(page.hash);
+            if (hasReplyLandingMarker) return true;
+        }
+        return false;
+    }
+
     function restoreQuickReplyReturn(page) {
         const tid = getPostPageTid(page);
-        const pending = tid && readQuickReplyReturn();
-        if (!pending || pending.tid !== tid) return false;
-        if (!getThreadPostList(document)) return false;
-        saveQuickReplyReturn(null);
-        if (!pending.submitted || Date.now() - pending.at > 10 * 60 * 1000 ||
-            performance.getEntriesByType("navigation")[0]?.type === "back_forward") return false;
-        const target = getPendingQuickReplyDestination(pending, page.origin);
+        if (!tid || !getThreadPostList(document)) return false;
+        const found = findQuickReplyReturn({ origin: page.origin, tid, submittedOnly: true });
+        if (!found) return false;
+        const { entry, from } = found;
+        const navType = performance.getEntriesByType("navigation")[0]?.type || "navigate";
+        if (!isAllowedReplyLanding(page, entry, navType)) {
+            if (from === "session") clearQuickReplyReturn(entry);
+            return false;
+        }
+        const target = getPendingQuickReplyDestination(entry, page.origin);
+        clearQuickReplyReturn(entry);
         if (!target) return false;
         if (getThreadPageNumber(page) === 1 && !page.hash &&
             !["pid", "rpid", "goto"].some(name => page.searchParams.has(name)) &&
-            ["authorid", "ordertype", "modthreadkey"].every(name => page.searchParams.get(name) === target.searchParams.get(name))) return false;
+            ["authorid", "ordertype", "modthreadkey"].every(name => page.searchParams.get(name) === target.searchParams.get(name)) &&
+            (target.searchParams.get("mobile") !== "no" || page.searchParams.get("mobile") === "no")) {
+            return false;
+        }
         location.replace(target.href);
         return true;
     }
@@ -5862,10 +6043,19 @@
         const observer = new MutationObserver(records => {
             if (!records.some(record => record.type === "characterData" ? confirmed(record.target) :
                 Array.from(record.addedNodes).some(confirmed))) return;
-            const latest = readQuickReplyReturn();
+            const latest = (activeQuickReplyPending &&
+                activeQuickReplyPending.id === pending.id &&
+                activeQuickReplyPending.submitted
+                ? activeQuickReplyPending
+                : findQuickReplyReturn({
+                    origin: location.origin,
+                    tid: pending.tid,
+                    token: pending.id,
+                    submittedOnly: true,
+                })?.entry) || null;
             stop();
             if (!latest?.submitted || latest.tid !== pending.tid || latest.at !== pending.at) return;
-            saveQuickReplyReturn(null);
+            clearQuickReplyReturn(latest);
             location.replace(target.href);
         });
         quickReplyConfirmationObserver = observer;
@@ -5874,13 +6064,43 @@
     }
 
     function markQuickReplySubmitted(form) {
-        const pending = readQuickReplyReturn();
-        if (!pending || Date.now() - pending.at > 10 * 60 * 1000 || !(form instanceof HTMLFormElement)) return;
-        const action = new URL(form.getAttribute("action") || location.href, location.href);
+        if (!(form instanceof HTMLFormElement)) return;
+        let action;
+        try { action = new URL(form.getAttribute("action") || location.href, location.href); }
+        catch { return; }
         if (action.origin !== location.origin || action.pathname !== "/forum.php" ||
-            action.searchParams.get("mod") !== "post" || action.searchParams.get("action") !== "reply" ||
-            (action.searchParams.get("tid") || form.elements.namedItem("tid")?.value) !== pending.tid) return;
-        const submitted = { ...pending, submitted: true, at: Date.now() };
+            action.searchParams.get("mod") !== "post" || action.searchParams.get("action") !== "reply") return;
+        const formTid = action.searchParams.get("tid") || form.elements.namedItem("tid")?.value || "";
+        if (!/^[1-9]\d*$/.test(formTid)) return;
+
+        const currentUrl = new URL(location.href);
+        const isReplyPage = currentUrl.pathname === "/forum.php" &&
+            currentUrl.searchParams.get("mod") === "post" &&
+            currentUrl.searchParams.get("action") === "reply";
+        let pending = activeQuickReplyPending &&
+            activeQuickReplyPending.origin === location.origin &&
+            activeQuickReplyPending.tid === formTid &&
+            isQuickReplyEntryFresh(activeQuickReplyPending, Date.now(), QUICK_REPLY_PENDING_TTL_MS)
+            ? activeQuickReplyPending
+            : null;
+        if (!pending) {
+            pending = findQuickReplyReturn({
+                origin: location.origin,
+                tid: formTid,
+                includeGM: isReplyPage,
+            })?.entry || null;
+        }
+        if (!pending) return;
+
+        const submitted = {
+            ...pending,
+            id: pending.id || createQuickReplyToken(),
+            origin: location.origin,
+            submitted: true,
+            at: Date.now(),
+            source: pending.source || (isReplyPage ? "reply-page" : "modal"),
+        };
+        activeQuickReplyPending = submitted;
         saveQuickReplyReturn(submitted);
         watchQuickReplyConfirmation(submitted);
     }
@@ -5890,7 +6110,8 @@
             markQuickReplySubmitted(event.target);
             return;
         }
-        const control = event.target.closest?.("#postsubmit, button.formdialog, a.formdialog, input.formdialog, " +
+        const targetEl = event.target instanceof Element ? event.target : event.target?.parentElement;
+        const control = targetEl?.closest?.("#postsubmit, button.formdialog, a.formdialog, input.formdialog, " +
             "button[type='submit'], input[type='submit'], button:not([type])");
         if (control && !control.disabled && control.getAttribute("disable") !== "true" &&
             control.getAttribute("aria-disabled") !== "true") {
@@ -5910,33 +6131,86 @@
             return false;
         }
         const mobile = isMobileForumLayout();
+        const useModal = !mobile && typeof window.showWindow === "function";
+        let replyPending = null;
         if (name === "reply") {
             const target = getQuickReplyReturnUrl(url);
             if (target) {
-                saveQuickReplyReturn({ tid: getPostPageTid(target), url: target.href, at: Date.now() });
-                if (!mobile && typeof window.showWindow === "function") {
+                replyPending = {
+                    id: createQuickReplyToken(),
+                    origin: target.origin,
+                    tid: getPostPageTid(target),
+                    url: target.href,
+                    at: Date.now(),
+                    submitted: false,
+                    source: useModal ? "modal" : "reply-page",
+                };
+                saveQuickReplyReturn(replyPending);
+                if (useModal) {
+                    activeQuickReplyPending = replyPending;
                     watchQuickReplySubmission();
                 }
             }
         }
-        if (!mobile && typeof window.showWindow === "function") {
+        if (useModal) {
             window.showWindow(name, name === "reply" ? url.pathname + url.search : path, method, legacyOption);
             return true;
         }
         if (mobile) url.searchParams.set("mobile", "2");
-        if (name === "reply") url.hash = quickReplyHash;
+        if (name === "reply") url.hash = buildQuickReplyHash(replyPending?.id);
         location.assign(url.href);
         return false;
+    }
+
+    function buildFallbackQuickReplyPending(replyUrl, tid, token) {
+        let ref = null;
+        if (document.referrer) {
+            try {
+                const parsed = new URL(document.referrer);
+                if (parsed.origin === replyUrl.origin && getPostPageTid(parsed) === tid) ref = parsed;
+            } catch {}
+        }
+        const mobile = ref
+            ? (ref.searchParams.get("mobile") || (replyUrl.searchParams.get("mobile") === "2" ? "2" : null))
+            : replyUrl.searchParams.get("mobile");
+        const target = getFirstThreadPageUrl(ref || replyUrl, tid, mobile);
+        return {
+            id: token || createQuickReplyToken(),
+            origin: target.origin,
+            tid,
+            url: target.href,
+            at: Date.now(),
+            submitted: false,
+            source: "reply-page",
+        };
     }
 
     function applyPendingReplyDraft(text) {
         const url = new URL(location.href);
         if (url.searchParams.get("mod") !== "post" || url.searchParams.get("action") !== "reply") return;
-        const pending = readQuickReplyReturn();
-        if (pending?.tid === url.searchParams.get("tid")) {
+        const tid = url.searchParams.get("tid");
+        if (!/^[1-9]\d*$/.test(tid || "")) return;
+        const hashInfo = parseQuickReplyHash(url.hash);
+
+        let pending = findQuickReplyReturn({
+            origin: url.origin,
+            tid,
+            token: hashInfo.token,
+            includeGM: hashInfo.isQuickReply,
+        })?.entry || null;
+
+        if (!pending && hashInfo.isQuickReply) {
+            pending = buildFallbackQuickReplyPending(url, tid, hashInfo.token);
+        }
+
+        if (pending) {
+            if (!pending.source) pending = { ...pending, source: "reply-page" };
+            activeQuickReplyPending = pending;
+            writeSessionQuickReplyReturn(pending);
             watchQuickReplySubmission();
         }
-        if (url.hash !== quickReplyHash) return;
+
+        if (!hashInfo.isQuickReply) return;
         const fillDraft = function() {
             const draft = String(text || "").trim();
             if (draft && !applyTextToReplyEditor(document, draft, url.searchParams.has("repquote"))) return;
