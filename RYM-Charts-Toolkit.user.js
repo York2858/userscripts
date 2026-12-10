@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.7.2
+// @version      1.7.3
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
 // @author       local
 // @match        https://rateyourmusic.com/*
 // @match        https://www.rateyourmusic.com/*
+// @match        https://music.163.com/api/search/get*
+// @match        https://u.y.qq.com/cgi-bin/musicu.fcg*
 // @run-at       document-end
 // @grant        none
 // ==/UserScript==
@@ -18,6 +20,11 @@
     if (window.top !== window.self) return;
 
     const ITEM_SELECTOR = '.page_charts_section_charts_item';
+    const MUSIC_PROVIDERS = {
+        netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get' },
+        qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg' },
+    };
+    const MUSIC_SEARCH_HASH = '#rymtk-search';
     const CHART_SECTION_SELECTOR = '#page_charts_section_charts, .page_charts_section_charts';
     const CHART_ARTIST_SELECTOR = '.page_charts_section_charts_item_credited_links_primary';
     const CHART_RANK_SELECTOR = '.page_charts_section_charts_item_rank, .page_charts_section_charts_item_number';
@@ -1153,6 +1160,18 @@
             .rymtk-modal-body p {margin:6px 0}
             .rymtk-modal-body ul {margin:6px 0;padding-left:20px}
             .rymtk-modal-body li {margin:3px 0}
+            body.rymtk-music-page {margin:0;background:#0d1520}
+            .rymtk-ui.rymtk-music-results {max-width:680px;margin:0 auto;padding:16px}
+            .rymtk-ui.rymtk-music-results form {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0}
+            .rymtk-ui.rymtk-music-results input {flex:1;min-width:10ch;min-height:36px;font-size:16px}
+            .rymtk-ui.rymtk-music-results select {min-height:34px;padding:0 6px;color:#e8eef8;background:#182335;border:1px solid #405679;border-radius:7px}
+            .rymtk-music-list {list-style:none;margin:10px 0;padding:0;display:grid;gap:6px}
+            .rymtk-music-list li {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 12px;
+                background:#182335;border:1px solid #2b3d55;border-radius:8px;padding:8px}
+            .rymtk-music-track {flex:1 1 170px;overflow-wrap:anywhere}
+            .rymtk-music-artist {display:block;margin-top:2px;color:#9fb3cc}
+            .rymtk-music-actions {display:flex;gap:6px;align-items:center}
+            .rymtk-music-actions a {display:inline-flex;align-items:center;min-height:40px;padding:0 5px}
             .rymtk-stat-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
             .rymtk-stat {padding:8px 10px;border:1px solid #2b3d55;border-radius:9px;background:#182335}
             .rymtk-stat span {display:block;color:#8fa4c0;font-size:11px}
@@ -1994,6 +2013,136 @@
         openPlayMenu(row, anchor);
     }
 
+    function musicSearchUrl(service, query, isAlbum) {
+        const url = new URL(MUSIC_PROVIDERS[service].endpoint);
+        if (service === 'netease') {
+            url.search = new URLSearchParams({ s: query, type: isAlbum ? 10 : 1, limit: 12, offset: 0 });
+        } else {
+            url.searchParams.set('data', JSON.stringify({
+                comm: { ct: 19, cv: 2201, uin: 0, g_tk: 5381, format: 'json' },
+                req_0: {
+                    module: 'music.search.SearchCgiService',
+                    method: 'DoSearchForQQMusicMobile',
+                    param: { query, search_type: isAlbum ? 2 : 0, page_num: 1, num_per_page: 12 },
+                },
+            }));
+        }
+        // Via can render the provider's own response in a tab without a cross-origin request.
+        url.hash = MUSIC_SEARCH_HASH;
+        return url.href;
+    }
+
+    function readMusicSearch(service) {
+        const params = new URLSearchParams(location.search);
+        if (service === 'netease') {
+            return { query: params.get('s') || '', isAlbum: params.get('type') === '10' };
+        }
+        try {
+            const request = JSON.parse(params.get('data'))?.req_0?.param;
+            return { query: typeof request?.query === 'string' ? request.query : '', isAlbum: request?.search_type === 2 };
+        } catch {
+            return { query: '', isAlbum: false };
+        }
+    }
+
+    function musicSearchResults(service, payload, isAlbum) {
+        const response = service === 'netease' ? payload : payload?.req_0;
+        if (response?.code !== (service === 'netease' ? 200 : 0)) return null;
+        const rows = service === 'netease'
+            ? response.result?.[isAlbum ? 'albums' : 'songs']
+            : response.data?.body?.[isAlbum ? 'item_album' : 'item_song'];
+        const idKey = service === 'netease' ? 'id' : isAlbum ? 'albummid' : 'mid';
+        const pattern = service === 'netease' ? /^[1-9]\d*$/ : /^[a-zA-Z0-9]{5,40}$/;
+        const items = [];
+        const seen = new Set();
+        for (const row of Array.isArray(rows) ? rows : []) {
+            const rawId = row?.[idKey];
+            const id = typeof rawId === 'string' || Number.isSafeInteger(rawId) ? String(rawId) : '';
+            const title = typeof row?.name === 'string' ? plainText(row.name.replace(/<\/?em\b[^>]*>/gi, '')) : '';
+            if (!pattern.test(id) || !title || seen.has(id)) continue;
+            const credits = service === 'netease' ? row.artists : isAlbum ? row.singer_list : row.singer;
+            const artist = (Array.isArray(credits) ? credits : []).map((credit) => credit?.name)
+                .filter((name) => typeof name === 'string' && name).join(' / ');
+            seen.add(id);
+            items.push({ id, title, artist });
+        }
+        return items;
+    }
+
+    function renderMusicSearchPage(service) {
+        const { query, isAlbum } = readMusicSearch(service);
+        let items = null;
+        try {
+            items = musicSearchResults(service, JSON.parse(document.body.textContent), isAlbum);
+        } catch { }
+
+        const { label } = MUSIC_PROVIDERS[service];
+        const meta = document.querySelector('meta[name="viewport"]') || element('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1';
+        if (!meta.isConnected) document.head.append(meta);
+        addStyle();
+        document.title = `${label}搜索`;
+        document.body.classList.add('rymtk-music-page');
+        const page = element('main', '', 'rymtk-ui rymtk-music-results');
+        const head = element('header', '', 'rymtk-modal-head');
+        head.append(element('h2', document.title));
+        const form = element('form');
+        const input = element('input');
+        input.type = 'search';
+        input.value = query;
+        input.maxLength = 200;
+        input.required = true;
+        input.setAttribute('aria-label', '歌手和标题');
+        const kind = element('select');
+        kind.setAttribute('aria-label', '搜索类型');
+        for (const [value, name] of [['song', '单曲'], ['album', '专辑']]) {
+            const option = element('option', name);
+            option.value = value;
+            kind.append(option);
+        }
+        kind.value = isAlbum ? 'album' : 'song';
+        const submit = element('button', '搜索');
+        submit.type = 'submit';
+        form.append(input, kind, submit);
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            const keyword = input.value.trim();
+            if (keyword) location.assign(musicSearchUrl(service, keyword, kind.value === 'album'));
+        });
+        page.append(head, form);
+
+        const encoded = encodeURIComponent(query);
+        const officialUrl = service === 'netease'
+            ? `https://music.163.com/#/search?s=${encoded}&type=${isAlbum ? 10 : 1}`
+            : `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${isAlbum ? 8 : 0}`;
+        page.append(linkElement('官网搜索', officialUrl));
+        if (!items?.length) {
+            page.append(element('p', items ? '没有找到结果，可以换个关键词。' : '平台暂时无法返回搜索结果，可以重试或打开官网搜索。'));
+        }
+        const list = element('ul', '', 'rymtk-music-list');
+        for (const item of items || []) {
+            const entry = element('li');
+            const track = element('div', '', 'rymtk-music-track');
+            track.append(element('strong', item.title));
+            if (item.artist) track.append(element('span', item.artist, 'rymtk-music-artist'));
+            const actions = element('div', '', 'rymtk-music-actions');
+            if (service === 'netease') {
+                const type = isAlbum ? 'album' : 'song';
+                const app = element('a', '在 App 打开');
+                app.href = `orpheus://${type}/${item.id}`;
+                actions.append(app, linkElement('网页', `https://music.163.com/m/${type}?id=${item.id}`));
+            } else {
+                const type = isAlbum ? 'albumDetail' : 'songDetail';
+                actions.append(linkElement('网页播放', `https://y.qq.com/n/ryqq/${type}/${item.id}`));
+            }
+            entry.append(track, actions);
+            list.append(entry);
+        }
+        if (list.childElementCount) page.append(list);
+        document.body.replaceChildren(page);
+    }
+
     function playLinks(data) {
         const query = [data.artist, data.title].filter(Boolean).join(' ');
         const encoded = encodeURIComponent(query);
@@ -2001,8 +2150,8 @@
         const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
         const titlePath = encodeURIComponent(data.title).replace(/%20/g, '+');
         return [
-            ['网易云音乐', query && `https://music.163.com/#/search?s=${encoded}&type=${isRelease ? 10 : 1}`],
-            ['QQ 音乐', query && `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${isRelease ? 8 : 0}`],
+            [MUSIC_PROVIDERS.netease.label, query && musicSearchUrl('netease', query.slice(0, 200), isRelease)],
+            [MUSIC_PROVIDERS.qq.label, query && musicSearchUrl('qq', query.slice(0, 200), isRelease)],
             ['YouTube', `https://www.youtube.com/results?search_query=${encoded}`],
             ['YouTube Music', `https://music.youtube.com/search?q=${encoded}`],
             ['Spotify', `https://open.spotify.com/search/${encoded}`],
@@ -3385,8 +3534,13 @@
         setTimeout(cleanupAds, 8000);
     }
 
-    if (document.body) mount();
-    else document.addEventListener('DOMContentLoaded', mount, { once: true });
+    const musicService = Object.keys(MUSIC_PROVIDERS).find((service) =>
+        location.origin === new URL(MUSIC_PROVIDERS[service].endpoint).origin);
+    if (musicService && (location.origin + location.pathname !== MUSIC_PROVIDERS[musicService].endpoint
+        || location.hash !== MUSIC_SEARCH_HASH)) return;
+    const start = musicService ? () => renderMusicSearchPage(musicService) : mount;
+    if (document.body) start();
+    else document.addEventListener('DOMContentLoaded', start, { once: true });
 
     // #endregion
 })();
