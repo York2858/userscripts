@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.2
+// @version      1.8.3
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -33,6 +33,7 @@
     const CHART_SECTION_SELECTOR = '#page_charts_section_charts, .page_charts_section_charts';
     const CHART_ARTIST_SELECTOR = '.page_charts_section_charts_item_credited_links_primary';
     const CHART_RANK_SELECTOR = '.page_charts_section_charts_item_rank, .page_charts_section_charts_item_number';
+    const DISCO_YEAR_SELECTOR = '.disco_year_y, .disco_year_ym, .disco_year_ymd, .disco_year, [class*="disco_year"]';
     const mobileChartLayout = window.matchMedia('(max-width:640px)');
     // 榜单界面只在 /charts/ 下挂载；去广告则全站生效。
     const IS_CHART_PAGE = /^\/charts(?:\/|$)/.test(location.pathname);
@@ -1099,12 +1100,24 @@
             .rymtk-cover-score > span {display:block}
             .rymtk-cover-average {font-weight:650}
             .rymtk-discography-score {display:flex;align-items:baseline;gap:.5em;text-align:start;white-space:nowrap}
-            .disco_release:has(.rymtk-discography-title),
-            .disco_info:has(.rymtk-discography-title),
-            .disco_mainline:has(.rymtk-discography-title) {block-size:auto;max-block-size:none}
-            .disco_info:has(.rymtk-discography-title),
-            .disco_mainline:has(.rymtk-discography-title),
-            .rymtk-discography-title {white-space:normal;overflow-wrap:anywhere}
+            .disco_release:has(.rymtk-name-line,.rymtk-disco-action-row,.rymtk-discography-score),
+            .disco_release .disco_info:has(.rymtk-name-line,.rymtk-disco-action-row,.rymtk-discography-score) {block-size:auto;max-block-size:none}
+            .disco_release .disco_info:has(.rymtk-name-line,.rymtk-disco-action-row) {flex-grow:1;min-inline-size:0}
+            .disco_release .disco_mainline:has(.rymtk-name-line) {display:flex;align-items:center;gap:4px;inline-size:100%;max-inline-size:100%;
+                min-inline-size:0;block-size:auto;max-block-size:none;white-space:nowrap;overflow:visible}
+            .disco_release .disco_mainline .rymtk-name-line {display:block;flex:1 1 0;inline-size:100%;min-inline-size:0;max-inline-size:100%;
+                white-space:nowrap;overflow:hidden}
+            .disco_release .disco_info > .rymtk-name-line {inline-size:100%}
+            @supports (overflow-x:clip) {
+                .disco_release .disco_mainline .rymtk-name-line {overflow-x:clip;overflow-y:visible}
+            }
+            .rymtk-disco-action-row {display:flex;align-items:center;flex-wrap:nowrap;gap:6px;inline-size:100%;max-inline-size:100%;
+                min-inline-size:0;margin-block-start:2px}
+            .rymtk-disco-action-row > :not(.rymtk-actions) {flex:0 1 auto;min-inline-size:0;max-inline-size:100%;margin:0;
+                block-size:auto;max-block-size:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .rymtk-disco-action-row > :not(.rymtk-actions):empty {display:none}
+            .rymtk-disco-action-row > .rymtk-actions {flex:none;margin:0}
+            .disco_release .disco_info > .rymtk-actions {display:inline-flex;margin:2px 0 0}
             .page_charts_section_charts_item_info,.page_charts_section_charts_item_title,
             .page_charts_section_charts_item_credited_links_primary,.disco_info,.page_artist_songs_song_info {min-inline-size:0}
             .page_charts_section_charts_item_title {inline-size:100%}
@@ -1283,6 +1296,7 @@
                 .rymtk-artist-action-row {display:flex;align-items:center;gap:4px;inline-size:100%;min-inline-size:0}
                 .rymtk-artist-action-row .rymtk-name-line {align-self:auto}
                 .rymtk-artist-action-row .rymtk-actions {flex:none;margin:0}
+                .rymtk-disco-action-row {gap:4px}
                 .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
             }
         `;
@@ -1871,8 +1885,7 @@
         const score = oldScore || element('span', '', 'rymtk-cover-score');
         if (discoInfo) {
             score.classList.add('rymtk-discography-score');
-            const actions = discoInfo.querySelector(':scope > .rymtk-actions');
-            if (score.parentElement !== discoInfo || score.nextElementSibling !== actions) discoInfo.insertBefore(score, actions);
+            if (score.parentElement !== discoInfo || score.nextElementSibling) discoInfo.append(score);
         } else {
             const media = image.closest('picture') || image;
             const link = media.closest('a');
@@ -1910,14 +1923,12 @@
         for (const item of items) {
             syncCoverScore(item, readItemRatings(item));
             const title = item.querySelector('.page_charts_section_charts_item_title a[href*="/release/"], .page_charts_section_charts_item_title a[href*="/song/"]')
+                || item.querySelector('.disco_mainline a[href*="/release/"], .disco_mainline a[href*="/song/"]')
                 || genericTitleLink(item);
             const artist = item.querySelector('.page_charts_section_charts_item_credited_links_primary, .component_discography_item_credited_links_primary')
                 || item.querySelector('a[href*="/artist/"]');
-            if (title && !title.querySelector('img')) {
-                if (item.matches('.disco_release')) title.classList.add('rymtk-discography-title');
-                else prepareName(title);
-            }
-            if (artist && !title?.contains(artist)) prepareName(artist);
+            if (title && !title.querySelector('img')) prepareName(title);
+            if (artist && !title?.contains(artist) && !artist.closest('.disco_subline, .rymtk-disco-action-row')) prepareName(artist);
         }
     }
 
@@ -1969,7 +1980,7 @@
             || row.el;
         if (host.closest('a')) host = row.el;
         host.append(wrap);
-        row.actions = { wrap, delta, star, heard, play, hide, host, artistLine: null, rankPlacement: null };
+        row.actions = { wrap, delta, star, heard, play, hide, host, artistLine: null, discoLine: null, rankPlacement: null };
         syncRow(row);
     }
 
@@ -1987,8 +1998,43 @@
         row.el.classList.remove('rymtk-chart-actions-inline');
     }
 
+    function discoSubline(discoInfo) {
+        if (!discoInfo) return null;
+        const isDate = (node) => !node.closest('a, .disco_mainline, .rymtk-actions') && cleanText(node);
+        return [...discoInfo.querySelectorAll('.disco_subline')].find(isDate)
+            || [...discoInfo.querySelectorAll(DISCO_YEAR_SELECTOR)].find(isDate)
+            || null;
+    }
+
+    function removeDiscoActionLine(row) {
+        const actions = row.actions;
+        const line = actions?.discoLine;
+        if (!line) return;
+        if (line.contains(actions.wrap)) actions.wrap.remove();
+        line.replaceWith(...line.childNodes);
+        actions.discoLine = null;
+    }
+
     function placeActions(row) {
         const actions = row.actions;
+        if (row.el.matches('.disco_release')) {
+            const subline = discoSubline(row.el.querySelector('.disco_info'));
+            if (!subline) {
+                if (actions.discoLine) {
+                    const host = row.el.contains(actions.host) ? actions.host : row.el;
+                    host.append(actions.wrap);
+                    removeDiscoActionLine(row);
+                }
+                return;
+            }
+            if (subline.parentElement === actions.discoLine && actions.wrap.parentElement === actions.discoLine) return;
+            removeDiscoActionLine(row);
+            const line = element('div', '', 'rymtk-disco-action-row');
+            subline.before(line);
+            line.append(subline, actions.wrap);
+            actions.discoLine = line;
+            return;
+        }
         const artist = mobileChartLayout.matches && row.el.matches(ITEM_SELECTOR)
             ? row.el.querySelector(CHART_ARTIST_SELECTOR) : null;
         if (!artist || artist.closest('a')) {
@@ -2018,6 +2064,7 @@
     function cleanupRow(row) {
         row.actions?.wrap?.remove();
         removeArtistActionLine(row);
+        removeDiscoActionLine(row);
         delete row.el.__rymtkRow;
         row.el.classList.remove('rymtk-off', 'rymtk-focus', 'rymtk-marked-fav', 'rymtk-marked-heard', 'rymtk-marked-hidden');
     }
@@ -4056,6 +4103,8 @@
                     row.data = data;
                     row.el = item;
                     if (!row.actions?.wrap?.isConnected) {
+                        removeArtistActionLine(row);
+                        removeDiscoActionLine(row);
                         row.actions = null;
                         buildActions(row);
                     }
