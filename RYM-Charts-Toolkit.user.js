@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.7.1
+// @version      1.7.2
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -1997,9 +1997,12 @@
     function playLinks(data) {
         const query = [data.artist, data.title].filter(Boolean).join(' ');
         const encoded = encodeURIComponent(query);
+        const isRelease = data.key.startsWith('/release/') && !data.key.startsWith('/release/song/');
         const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
         const titlePath = encodeURIComponent(data.title).replace(/%20/g, '+');
         return [
+            ['网易云音乐', query && `https://music.163.com/#/search?s=${encoded}&type=${isRelease ? 10 : 1}`],
+            ['QQ 音乐', query && `https://y.qq.com/n/ryqq/search?w=${encoded}&t=${isRelease ? 8 : 0}`],
             ['YouTube', `https://www.youtube.com/results?search_query=${encoded}`],
             ['YouTube Music', `https://music.youtube.com/search?q=${encoded}`],
             ['Spotify', `https://open.spotify.com/search/${encoded}`],
