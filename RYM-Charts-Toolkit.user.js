@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.11
+// @version      1.8.12
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -1146,14 +1146,6 @@
             .rymtk-name-line {display:block;flex:1 1 auto;contain:inline-size;min-inline-size:0;max-inline-size:100%;
                 align-self:stretch;justify-self:stretch;overflow:hidden;white-space:nowrap}
             .rymtk-name-text {display:inline-block;flex:none;inline-size:max-content;max-inline-size:none;white-space:nowrap}
-            .rymtk-name-scroll > .rymtk-name-text {animation:rymtk-name-scroll var(--rymtk-scroll-duration) linear var(--rymtk-scroll-delay) infinite}
-            @keyframes rymtk-name-scroll {
-                from {transform:translateX(-100%)}
-                to {transform:translateX(var(--rymtk-scroll-end))}
-            }
-            @media (prefers-reduced-motion:reduce) {
-                .rymtk-name-scroll > .rymtk-name-text {animation:none}
-            }
             .rymtk-actions {display:inline-flex;align-items:center;gap:2px;margin-inline-start:7px;vertical-align:middle;white-space:nowrap}
             .rymtk-actions button {display:inline-grid;place-items:center;width:23px;height:23px;margin:0;padding:0;
                 border:1px solid #3a4c66;border-radius:6px;background:#1a2534;color:#9fb3cc;font:12px/1 system-ui,sans-serif;
@@ -1343,15 +1335,6 @@
                 .rymtk-disco-action-row {gap:6px}
                 .rymtk-disco-action-row .rymtk-actions button {width:24px;height:24px;font-size:11px}
                 .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
-            }
-            @media (max-width:640px) and (prefers-reduced-motion:no-preference) {
-                .disco_release .rymtk-name-scroll > .rymtk-name-text {
-                    animation:rymtk-discography-scroll var(--rymtk-disco-scroll-duration) linear infinite alternate
-                }
-                @keyframes rymtk-discography-scroll {
-                    0%,14% {transform:translateX(0)}
-                    86%,100% {transform:translateX(var(--rymtk-disco-scroll-end))}
-                }
             }
         `;
         (document.head || document.documentElement).append(style);
@@ -1558,7 +1541,7 @@
             if (marqueeInput.value === '' || !marqueeInput.validity.valid) return;
             marqueeSpeed = marqueeInput.valueAsNumber;
             setJSON(MARQUEE_SPEED_KEY, marqueeSpeed);
-            for (const name of nameLines.keys()) updateMarquee(name);
+            refreshMarquees();
         });
         marqueeInput.addEventListener('change', () => { marqueeInput.value = String(marqueeSpeed); });
 
@@ -1889,47 +1872,83 @@
 
     const coverScores = new WeakMap();
     const nameLines = new Map();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const marqueePauseMs = 5000;
+    let marqueeObserver = null;
+    let marqueeMargins = '';
     const nameObserver = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
         for (const { target } of entries) {
             updateMarquee(nameLines.has(target) ? target : target.parentElement);
         }
     }) : null;
 
-    function updateMarquee(name) {
-        const text = nameLines.get(name);
-        if (!text) return;
-        const width = name.clientWidth;
-        const textWidth = text.offsetWidth;
-        const scrolling = marqueeSpeed > 0 && width > 0 && textWidth - width > 1;
-        if (scrolling) {
-            if (mobileChartLayout.matches && name.closest('.disco_release')) {
-                const overflow = textWidth - width;
-                name.style.setProperty('--rymtk-disco-scroll-end', `${-overflow}px`);
-                name.style.setProperty('--rymtk-disco-scroll-duration', `${overflow / (0.72 * marqueeSpeed)}s`);
-            } else {
-                name.style.setProperty('--rymtk-scroll-end', `${width}px`);
-                name.style.setProperty('--rymtk-scroll-duration', `${(textWidth + width) / marqueeSpeed}s`);
-                // 页面刚加载时从行首显示，后续每轮都从左边进入。
-                name.style.setProperty('--rymtk-scroll-delay', `${-textWidth / marqueeSpeed}s`);
+    function syncMarqueeViewport() {
+        if (typeof IntersectionObserver !== 'function') return;
+        const layoutHeight = document.documentElement.clientHeight;
+        const viewport = window.visualViewport;
+        const height = viewport?.height ?? layoutHeight;
+        const top = (viewport?.offsetTop ?? 0) + height * 0.3;
+        const bottom = layoutHeight - top - height * 0.4;
+        const margins = `${-top}px 0px ${-bottom}px 0px`;
+        if (margins === marqueeMargins) return;
+        marqueeMargins = margins;
+        marqueeObserver?.disconnect();
+        marqueeObserver = new IntersectionObserver((entries, observer) => {
+            if (observer !== marqueeObserver) return;
+            for (const { target, isIntersecting, intersectionRatio } of entries) {
+                const line = nameLines.get(target);
+                if (!line) continue;
+                line.inCenter = isIntersecting && intersectionRatio === 1;
+                updateMarquee(target);
             }
+        }, { rootMargin: margins, threshold: 1 });
+        for (const name of nameLines.keys()) marqueeObserver.observe(name);
+    }
+
+    function refreshMarquees() {
+        for (const name of nameLines.keys()) updateMarquee(name);
+    }
+
+    function updateMarquee(name) {
+        const line = nameLines.get(name);
+        if (!line) return;
+        const width = line.inCenter && marqueeSpeed > 0 && !reducedMotion.matches ? name.clientWidth : 0;
+        const textWidth = width ? line.text.offsetWidth : 0;
+        if (line.width === width && line.textWidth === textWidth && line.speed === marqueeSpeed) return;
+        Object.assign(line, { width, textWidth, speed: marqueeSpeed });
+        line.animation?.cancel();
+        line.animation = null;
+        if (width > 0 && textWidth - width > 1) {
+            const moveMs = (textWidth + width) * 1000 / marqueeSpeed;
+            const duration = moveMs + marqueePauseMs;
+            const pauseStart = moveMs / duration;
+            // 滑出左边后立即回到行首，静止 5 秒。
+            line.animation = line.text.animate([
+                { transform: `translateX(${width}px)`, offset: 0 },
+                { transform: 'translateX(-100%)', offset: pauseStart },
+                { transform: 'translateX(0)', offset: pauseStart },
+                { transform: 'translateX(0)', offset: 1 },
+            ], { duration, iterations: Infinity });
         }
-        name.classList.toggle('rymtk-name-scroll', scrolling);
     }
 
     function prepareName(name) {
         if (!name || !cleanText(name)) return;
-        let text = nameLines.get(name);
-        if (!text || text.parentElement !== name) {
-            if (text) nameObserver?.unobserve(text);
-            text = element('span', '', 'rymtk-name-text');
-            text.append(...name.childNodes);
-            name.append(text);
-            name.classList.add('rymtk-name-line');
-            nameLines.set(name, text);
-            nameObserver?.observe(name);
-            nameObserver?.observe(text);
+        const previous = nameLines.get(name);
+        if (previous?.text.parentElement === name) return;
+        if (previous) {
+            previous.animation?.cancel();
+            nameObserver?.unobserve(previous.text);
         }
-        if (!nameObserver) updateMarquee(name);
+        const text = element('span', '', 'rymtk-name-text');
+        text.append(...name.childNodes);
+        name.append(text);
+        name.classList.add('rymtk-name-line');
+        nameLines.set(name, { text, inCenter: previous?.inCenter ?? false });
+        nameObserver?.observe(name);
+        nameObserver?.observe(text);
+        marqueeObserver?.observe(name);
+        updateMarquee(name);
     }
 
     function syncCoverScore(item, { rating, ratingsLabel }) {
@@ -1971,10 +1990,12 @@
     }
 
     function syncListPresentation() {
-        for (const [name, text] of nameLines) {
+        for (const [name, line] of nameLines) {
             if (document.body.contains(name)) continue;
+            line.animation?.cancel();
             nameObserver?.unobserve(name);
-            nameObserver?.unobserve(text);
+            nameObserver?.unobserve(line.text);
+            marqueeObserver?.unobserve(name);
             nameLines.delete(name);
         }
         const items = new Set(queryList({ selector: ITEM_SELECTOR }));
@@ -4462,6 +4483,11 @@
         mountUI();
         bindKeyboard();
         bindMenus();
+        syncMarqueeViewport();
+        window.addEventListener('resize', syncMarqueeViewport, { passive: true });
+        window.visualViewport?.addEventListener('resize', syncMarqueeViewport, { passive: true });
+        window.visualViewport?.addEventListener('scroll', syncMarqueeViewport, { passive: true });
+        reducedMotion.addEventListener('change', refreshMarquees);
         if (activeList) scan();
         observe();
         mobileChartLayout.addEventListener('change', scan);
