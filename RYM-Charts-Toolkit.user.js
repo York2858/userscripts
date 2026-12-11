@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.12
+// @version      1.8.13
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -21,10 +21,12 @@
 
     const ITEM_SELECTOR = '.page_charts_section_charts_item';
     const MUSIC_PROVIDERS = {
-        netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get', login: 'https://music.163.com/' },
+        netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get', login: 'https://music.163.com/m/login' },
         qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg', login: 'https://y.qq.com/n/ryqq_v2/profile' },
     };
     const MUSIC_SEARCH_HASH = '#rymtk-search';
+    const MUSIC_IMPORT_HASH = '#rymtk-import=';
+    const NETEASE_LOGIN_HINT = '请在 Via 打开「官网登录」，在网易云的手机号登录页完成登录，再回到这里检测。';
     const MUSIC_KINDS = {
         song: { label: '单曲', netease: 1, qq: 0, qqResult: 'item_song', qqMid: 'mid', qqPath: 'songDetail' },
         album: { label: '专辑', netease: 10, qq: 2, qqResult: 'item_album', qqMid: 'albummid', qqPath: 'albumDetail' },
@@ -1240,6 +1242,14 @@
             .rymtk-music-account {padding:6px 16px;border-top:1px solid #2d3a52;background:#111a29}
             .rymtk-music-account button {min-height:40px}
             .rymtk-music-account [role=status]:not(:empty) {flex-basis:100%;padding-bottom:4px;overflow-wrap:anywhere;color:#b7c6dd}
+            .rymtk-import-controls {display:grid;gap:8px;min-width:0;margin-top:8px}
+            .rymtk-import-controls label {display:grid;gap:4px;min-width:0}
+            .rymtk-import-controls :is(input:not([type=checkbox]),select) {width:100%;min-width:0;min-height:40px;
+                padding:6px 8px;border:1px solid #40516e;border-radius:8px;background:#0c1422;color:#f0f3ff;font-size:16px}
+            .rymtk-import-controls button {min-height:40px}
+            .rymtk-import-controls [role=status],.rymtk-import-source {overflow-wrap:anywhere}
+            .rymtk-import-source {margin:0 0 5px;color:#aabbd3}
+            .rymtk-import-controls [hidden],.rymtk-music-list > li[hidden],.rymtk-import-links[hidden] {display:none!important}
             @media (max-width:700px) {
                 .rymtk-ui.rymtk-music-results {height:calc(100vh - 12px);height:calc(100dvh - 12px);margin:12px auto 0;
                     border-width:1px 0 0;border-radius:20px 20px 0 0}
@@ -2290,7 +2300,8 @@
                 }
             } catch { }
         }
-        return { id, numberId, title, artist, songType, cover };
+        return { id, numberId, title, artist, songType, cover,
+            album: plainText(isNetease ? row.album?.name ?? row.al?.name : row.album?.name ?? row.album?.title) };
     }
 
     function musicItems(service, kind, rows) {
@@ -2631,19 +2642,19 @@
         throw new Error('网易云歌单列表未完整返回，请在官网查看。');
     }
 
-    async function musicPlaylistSongIds(service, account, playlist) {
+    async function musicPlaylistTracks(service, account, playlist) {
         if (service === 'netease') {
             const { playlist: data } = await neteaseMusicPost('/v3/playlist/detail', { id: playlist.id, n: 0, s: 0 });
             if (musicNumberId(data?.id) !== playlist.id
                 || String(data.creator?.userId ?? data.userId) !== account.id || !Array.isArray(data.trackIds)
-                || !Number.isSafeInteger(data.trackCount) || data.trackIds.length < data.trackCount) {
+                || !Number.isSafeInteger(data.trackCount) || data.trackIds.length !== data.trackCount) {
                 throw new Error('无法确认网易云歌单归属和完整曲目。');
             }
             const ids = data.trackIds.map((track) => musicNumberId(track?.id));
             if (ids.some((id) => !id)) throw new Error('网易云歌单包含无法核对的曲目。');
-            return new Set(ids);
+            return ids.map((numberId) => ({ numberId }));
         }
-        const ids = new Set();
+        const tracks = [];
         let total = 1;
         let begin = 0;
         while (begin < total) {
@@ -2658,12 +2669,12 @@
             for (const song of data.songlist) {
                 const id = musicNumberId(song?.id);
                 if (!id) throw new Error('QQ 歌单包含无法核对的曲目。');
-                ids.add(id);
+                tracks.push({ numberId: id, songType: Number(song.type ?? song.songType ?? 0) });
             }
             begin += data.songlist.length;
         }
         if (begin !== total) throw new Error('QQ 歌单曲目数量在读取期间发生变化。');
-        return ids;
+        return tracks;
     }
 
     function qqPlaylistSong(item) {
@@ -2705,6 +2716,13 @@
         if (result.retCode !== 0) throw new Error('QQ 未确认加入歌单。');
     }
 
+    async function appendMusicTracks(service, account, playlist, tracks) {
+        if (service === 'qq') return addQQSongs(account, playlist, tracks);
+        return neteaseMusicPost('/playlist/manipulate/tracks', {
+            op: 'add', pid: playlist.id, trackIds: JSON.stringify(tracks.map((track) => track.numberId)), imme: true,
+        });
+    }
+
     async function addMusicToPlaylist(service, kind, item, expectedId, selected) {
         const tracks = kind === 'album' ? await musicAlbumTracks(service, item) : [item];
         if (!tracks.length || tracks.some((track) => !track.numberId)) throw new Error('请选择包含有效曲目的条目。');
@@ -2715,21 +2733,19 @@
         const playlists = await musicOwnedPlaylists(service, account);
         const playlist = playlists.find((choice) => choice.id === selected.id && choice.dirId === selected.dirId);
         if (!playlist) throw new Error('该歌单已不属于当前账号，请重新选择。');
-        const existing = await musicPlaylistSongIds(service, account, playlist);
+        const existing = new Set((await musicPlaylistTracks(service, account, playlist)).map((track) => track.numberId));
         const pending = unique.filter((track) => !existing.has(track.numberId));
         if (!pending.length) return `「${playlist.name}」已有全部所选曲目。`;
         if (service === 'netease') {
-            await musicAccount(service, expectedId);
-            await neteaseMusicPost('/playlist/manipulate/tracks', {
-                op: 'add', pid: playlist.id, trackIds: JSON.stringify(pending.map((track) => track.numberId)), imme: true,
-            });
+            await appendMusicTracks(service, await musicAccount(service, expectedId), playlist, pending);
         } else {
             for (let index = 0; index < pending.length; index += 50) {
                 const active = await musicAccount(service, expectedId);
-                await addQQSongs(active, playlist, pending.slice(index, index + 50));
+                await appendMusicTracks(service, active, playlist, pending.slice(index, index + 50));
             }
         }
-        const after = await musicPlaylistSongIds(service, await musicAccount(service, expectedId), playlist);
+        const after = new Set((await musicPlaylistTracks(service, await musicAccount(service, expectedId), playlist))
+            .map((track) => track.numberId));
         if (!pending.every((track) => after.has(track.numberId))) throw new Error('平台已接收请求，歌单曲目尚未全部核对。');
         return `已在「${playlist.name}」核对 ${pending.length} 首新增曲目。`;
     }
@@ -2745,7 +2761,7 @@
                 const account = await musicAccount(service);
                 status.textContent = `已登录 ${account.name}`;
             } catch (error) {
-                status.textContent = error.message;
+                status.textContent = [error.message, service === 'netease' ? NETEASE_LOGIN_HINT : ''].filter(Boolean).join(' ');
             }
         }
         accountRow.append(linkElement('官网登录', MUSIC_PROVIDERS[service].login), button('检测登录', detect), status);
@@ -2810,6 +2826,7 @@
                     } catch (error) {
                         message.textContent = error.message;
                         body.append(linkElement('打开官网登录', MUSIC_PROVIDERS[service].login));
+                        if (service === 'netease') body.append(element('p', NETEASE_LOGIN_HINT));
                     }
                 }
                 queueMicrotask(prepare);
@@ -2907,6 +2924,373 @@
         if (list.childElementCount) results.append(list);
         document.body.replaceChildren(page);
     }
+
+    // #region 清单批量导入
+
+    // 片段仅供目标标签页里的脚本读取，不作为搜索参数发送。
+    const MUSIC_IMPORT_MAX_LENGTH = 500000;
+
+    function musicImportUrl(service, name, rows) {
+        const bytes = new TextEncoder().encode(JSON.stringify([name, rows]));
+        if (bytes.length > MUSIC_IMPORT_MAX_LENGTH * 0.75) throw new Error('清单超过手机浏览器的单次转交容量，可以改用 TXT 导出。');
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += 8192) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+        }
+        const payload = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const url = new URL(musicSearchUrl(service, 'RYM', 'song'));
+        url.hash = MUSIC_IMPORT_HASH + payload;
+        return url.href;
+    }
+
+    function readMusicImport() {
+        const payload = location.hash.slice(MUSIC_IMPORT_HASH.length);
+        if (payload.length > MUSIC_IMPORT_MAX_LENGTH || !/^[A-Za-z0-9_-]+$/.test(payload)) throw new Error('清单转交数据无效。');
+        const bytes = Uint8Array.from(atob(payload.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+        const [name, rows] = JSON.parse(new TextDecoder().decode(bytes));
+        if (typeof name !== 'string' || !Array.isArray(rows) || !rows.length
+            || rows.some((row) => !Array.isArray(row) || row.length !== 4 || !row[0]
+                || row.slice(0, 3).some((value) => typeof value !== 'string') || typeof row[3] !== 'boolean')) {
+            throw new Error('清单转交数据不完整。');
+        }
+        return { name, rows };
+    }
+
+    async function searchImportTracks(service, query) {
+        const url = new URL(musicSearchUrl(service, query, 'song'));
+        url.hash = '';
+        const candidates = musicSearchResults(service, await musicJson(url), 'song');
+        if (!candidates) throw new Error('平台未完成搜索，可单独重试。');
+        return candidates.filter((candidate) => candidate.numberId && (service !== 'qq'
+            || (Number.isSafeInteger(Number(candidate.numberId)) && Number.isSafeInteger(candidate.songType) && candidate.songType >= 0)));
+    }
+
+    function importMatchKey(value) {
+        return normalize(value).replace(/[^\p{L}\p{N}]/gu, '');
+    }
+
+    function sameTrackOrder(first, second) {
+        return first.length === second.length && first.every((id, index) => id === second[index]);
+    }
+
+    async function orderImportedTracks(service, account, playlist, tracks) {
+        if (service === 'netease') {
+            await neteaseMusicPost('/playlist/manipulate/tracks', {
+                op: 'update', pid: playlist.id, trackIds: JSON.stringify(tracks.map((track) => track.numberId)),
+            });
+            return;
+        }
+        const result = await qqMusicRpc('music.musicasset.PlaylistDetailWrite', 'SeqSonglist', {
+            dirId: playlist.dirId, tid: Number(playlist.id), bFmtUtf8: true, v_songPair: tracks.map(qqPlaylistSong),
+        }, account);
+        if (result.retCode !== 0) throw new Error('QQ 音乐未确认歌单排序。');
+    }
+
+    async function runMusicImport(service, plan, only, progress) {
+        const { accountId, playlist, original, tracks, expected, attempted } = plan;
+        const originalSet = new Set(original);
+        const wanted = new Set(tracks.map((track) => track.numberId));
+        const untouched = original.filter((id) => !wanted.has(id));
+        const initialAccount = await musicAccount(service, accountId);
+        const owned = await musicOwnedPlaylists(service, initialAccount);
+        if (!owned.some((item) => item.id === playlist.id && item.dirId === playlist.dirId)) {
+            throw new Error('未确认当前账号仍拥有此歌单，请重新选择。');
+        }
+        const read = async () => {
+            const account = await musicAccount(service, accountId);
+            const current = await musicPlaylistTracks(service, account, playlist);
+            const ids = current.map((track) => track.numberId);
+            const have = new Set(ids);
+            if (have.size !== ids.length || original.some((id) => !have.has(id))
+                || ids.some((id) => !originalSet.has(id) && !attempted.has(id))
+                || (!attempted.size && !plan.sortAttempted && !sameTrackOrder(ids, original))
+                || !sameTrackOrder(ids.filter((id) => !wanted.has(id)), untouched)) {
+                throw new Error('歌单在核对后发生变化，已暂停。请到官网检查内容，再重新核对。');
+            }
+            return { account, current, ids, have };
+        };
+        let snapshot = await read();
+        for (const id of plan.retryIds) if (snapshot.have.has(id)) plan.retryIds.delete(id);
+        const pending = tracks.filter((track) => !snapshot.have.has(track.numberId) && (!only || track.numberId === only));
+        const batchSize = service === 'qq' ? 50 : 200;
+        for (let offset = 0; offset < pending.length; offset += batchSize) {
+            const batch = pending.slice(offset, offset + batchSize);
+            for (const track of batch) {
+                plan.retryIds.add(track.numberId);
+                attempted.add(track.numberId);
+            }
+            progress(`正在写入第 ${offset + 1}–${offset + batch.length} 首…`);
+            await appendMusicTracks(service, snapshot.account, playlist, batch);
+            snapshot = await read();
+            for (const id of plan.retryIds) if (snapshot.have.has(id)) plan.retryIds.delete(id);
+            if (batch.some((track) => plan.retryIds.has(track.numberId))) {
+                throw new Error('本批部分曲目未核对到，已暂停；可单独重试下面标记的曲目。');
+            }
+        }
+        if (expected.some((id) => !snapshot.have.has(id))) return false;
+        if (!sameTrackOrder(snapshot.ids, expected)) {
+            const byId = new Map(snapshot.current.map((track) => [track.numberId, track]));
+            progress('正在按原清单顺序排列并核对…');
+            plan.sortAttempted = true;
+            await orderImportedTracks(service, snapshot.account, playlist, expected.map((id) => byId.get(id)));
+            snapshot = await read();
+        }
+        if (!sameTrackOrder(snapshot.ids, expected)) throw new Error('平台返回的歌单顺序还未核验通过。可重试核对。');
+        return true;
+    }
+
+    function renderMusicImportPage(service) {
+        const provider = MUSIC_PROVIDERS[service];
+        const title = `批量导入${provider.label}`;
+        document.title = title;
+        const meta = document.querySelector('meta[name="viewport"]') || element('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, initial-scale=1';
+        if (!meta.isConnected) document.head.append(meta);
+        addStyle();
+        document.body.classList.add('rymtk-music-page');
+        const page = element('main', '', 'rymtk-ui rymtk-music-results');
+        const head = element('header', '', 'rymtk-music-header');
+        const heading = element('div', '', 'rymtk-music-title');
+        heading.append(element('h1', title), linkElement('官网登录', provider.login));
+        const summary = element('p', '', 'rymtk-import-source');
+        const results = element('div', '', 'rymtk-music-results-body');
+        head.append(heading, summary);
+        page.append(head, results);
+        document.body.replaceChildren(page);
+
+        let source;
+        try {
+            source = readMusicImport();
+        } catch {
+            results.append(element('p', '没有读到完整清单，请返回 RYM 重新打开批量导入。'));
+            return;
+        }
+
+        const entries = source.rows.map(([name, song, artist, skipped], index) => ({ name, song, artist, index, skipped }));
+        const list = element('ol', '', 'rymtk-music-list');
+        const footer = element('footer', '', 'rymtk-music-account rymtk-import-controls');
+        const actions = element('div', '', 'rymtk-music-actions');
+        const status = element('span');
+        status.setAttribute('role', 'status');
+        const loginHint = element('p', NETEASE_LOGIN_HINT, 'rymtk-import-source');
+        loginHint.hidden = true;
+        const target = element('select');
+        target.setAttribute('aria-label', '目标歌单');
+        const match = button('开始匹配', matchPending);
+        const filter = button('只看待处理', () => {
+            pendingOnly = !pendingOnly;
+            filter.textContent = pendingOnly ? '查看全部' : '只看待处理';
+            refresh();
+        });
+        const accountButton = button('检测登录并读取歌单', loadPlaylists);
+        const review = button('核对目标歌单', reviewTarget);
+        const confirm = button('确认导入', () => submit());
+        const actionsBelow = element('div', '', 'rymtk-music-actions');
+        actions.append(match, filter, accountButton);
+        actionsBelow.append(review, confirm);
+        footer.append(actions, target, actionsBelow, status, loginHint);
+        results.append(list);
+        page.append(footer);
+        let pendingOnly = false;
+        let busy = false;
+        let accountId;
+        let playlists = [];
+        let plan = null;
+        let complete = false;
+
+        function locked() {
+            return complete || Boolean(plan?.attempted.size || plan?.sortAttempted);
+        }
+
+        function refresh() {
+            const matched = entries.filter((entry) => entry.chosen && !entry.skipped).length;
+            const skipped = entries.filter((entry) => entry.skipped).length;
+            const unresolved = entries.length - matched - skipped;
+            summary.textContent = `${source.name} · 已匹配 ${matched} · 待处理 ${unresolved} · 已跳过 ${skipped}`;
+            match.disabled = busy || locked() || !entries.some((entry) => !entry.skipped && !entry.chosen && entry.song);
+            match.textContent = entries.some((entry) => entry.searched) ? '匹配剩余曲目' : '开始匹配';
+            accountButton.disabled = busy || locked();
+            target.disabled = busy || locked();
+            review.disabled = busy || locked() || !target.value || !matched || unresolved > 0;
+            confirm.hidden = !plan || complete;
+            confirm.disabled = busy;
+            confirm.textContent = locked() ? '继续导入或核对顺序' : '确认导入';
+            for (const entry of entries) {
+                const { card, controls, retryWrite } = entry;
+                const failedWrite = Boolean(entry.chosen && plan?.retryIds.has(entry.chosen.numberId));
+                card.hidden = pendingOnly && !failedWrite && (entry.skipped || Boolean(entry.chosen));
+                controls.disabled = busy || locked();
+                retryWrite.hidden = !failedWrite || complete;
+                retryWrite.disabled = busy;
+            }
+        }
+
+        function clearReview() {
+            plan = null;
+            status.textContent = '';
+            refresh();
+        }
+
+        function createEntry(entry) {
+            const card = element('li');
+            const name = element('strong', `${entry.index + 1}. ${entry.name}`);
+            const label = [entry.song && entry.song !== entry.name ? entry.song : '', entry.artist].filter(Boolean).join(' · ');
+            const note = element('p', entry.song ? '等待匹配' : 'RYM 条目没有选定曲目，可输入歌名和歌手，或跳过。');
+            const controls = element('fieldset', '', 'rymtk-import-controls');
+            controls.style.cssText = 'margin:0;padding:0;border:0';
+            const candidates = element('select');
+            candidates.setAttribute('aria-label', `第 ${entry.index + 1} 条候选曲目`);
+            candidates.hidden = true;
+            const details = element('details');
+            const query = element('input');
+            query.type = 'search';
+            query.value = [entry.song, entry.artist].filter(Boolean).join(' ');
+            query.maxLength = 200;
+            const retry = button('重试这首', () => matchRows([entry]));
+            const skip = button(entry.skipped ? '取消跳过' : '跳过', () => {
+                entry.skipped = !entry.skipped;
+                skip.textContent = entry.skipped ? '取消跳过' : '跳过';
+                clearReview();
+            });
+            details.append(element('summary', '修改搜索词'), field('歌名和歌手', query));
+            const rowActions = element('div', '', 'rymtk-music-actions');
+            rowActions.append(retry, skip);
+            controls.append(candidates, details, rowActions);
+            const retryWrite = button('重试写入这首', () => submit(entry.chosen?.numberId));
+            retryWrite.hidden = true;
+            candidates.addEventListener('change', () => {
+                entry.chosen = entry.candidates.find((track) => track.numberId === candidates.value);
+                note.textContent = entry.chosen ? trackLabel(entry.chosen) : '请核对并选择一首候选曲目。';
+                clearReview();
+            });
+            card.append(name, element('span', label, 'rymtk-music-artist'), note, controls, retryWrite);
+            Object.assign(entry, { card, note, controls, candidatesSelect: candidates, query, retryWrite });
+            list.append(card);
+        }
+
+        function trackLabel(track) {
+            return [track.title, track.artist, track.album ? `《${track.album}》` : ''].filter(Boolean).join(' · ');
+        }
+
+        function matchPending() {
+            return matchRows(entries.filter((entry) => entry.song && !entry.chosen && !entry.skipped));
+        }
+
+        async function matchRows(batch) {
+            if (busy || locked()) return;
+            clearReview();
+            busy = true;
+            refresh();
+            for (const entry of batch) {
+                entry.searched = true;
+                entry.chosen = null;
+                entry.candidatesSelect.hidden = true;
+                entry.note.textContent = '正在匹配…';
+                status.textContent = `正在匹配第 ${entry.index + 1} 条…`;
+                try {
+                    const keyword = entry.query.value.trim().slice(0, 200);
+                    if (!keyword) throw new Error('请先打开「修改搜索词」，输入歌名和歌手。');
+                    const candidates = await searchImportTracks(service, keyword);
+                    entry.candidates = candidates;
+                    const titleKey = importMatchKey(entry.song);
+                    const artistKey = importMatchKey(entry.artist);
+                    const exact = candidates.filter((track) => titleKey && artistKey && titleKey === importMatchKey(track.title)
+                        && artistKey === importMatchKey(track.artist));
+                    const select = entry.candidatesSelect;
+                    select.replaceChildren(new Option('选择匹配曲目', ''), ...candidates.map((track) => new Option(trackLabel(track), track.numberId)));
+                    select.hidden = !candidates.length;
+                    entry.chosen = exact.length === 1 ? exact[0] : null;
+                    if (entry.chosen) select.value = entry.chosen.numberId;
+                    entry.note.textContent = entry.chosen ? trackLabel(entry.chosen)
+                        : candidates.length ? '请核对并选择一首候选曲目。' : '没有匹配结果，可修改搜索词后重试。';
+                } catch (error) {
+                    entry.note.textContent = error.message;
+                }
+                if (batch.length > 1 && entry !== batch.at(-1)) await wait(450);
+            }
+            busy = false;
+            status.textContent = '请核对匹配结果，处理完待处理条目后选择目标歌单。';
+            refresh();
+        }
+
+        async function loadPlaylists() {
+            clearReview();
+            busy = true;
+            accountId = undefined;
+            playlists = [];
+            target.replaceChildren(new Option('选择自建歌单', ''));
+            loginHint.hidden = true;
+            status.textContent = '正在检测登录并读取歌单…';
+            refresh();
+            try {
+                const account = await musicAccount(service);
+                playlists = await musicOwnedPlaylists(service, account);
+                accountId = account.id;
+                target.append(...playlists.map((playlist) => new Option(playlist.name, playlist.id)));
+                status.textContent = playlists.length ? `已登录 ${account.name}` : '当前没有可写入的自建歌单，可到官网新建后重新读取。';
+            } catch (error) {
+                status.textContent = error.message;
+                loginHint.hidden = service !== 'netease';
+            } finally {
+                busy = false;
+                refresh();
+            }
+        }
+
+        async function reviewTarget() {
+            const playlist = playlists.find((item) => item.id === target.value);
+            if (!playlist || !accountId) return;
+            clearReview();
+            busy = true;
+            status.textContent = '正在读取目标歌单…';
+            refresh();
+            try {
+                const account = await musicAccount(service, accountId);
+                const current = await musicPlaylistTracks(service, account, playlist);
+                const original = current.map((track) => track.numberId);
+                if (new Set(original).size !== original.length) throw new Error('目标歌单含重复曲目，无法安全核验排序。请选择另一份歌单。');
+                const selected = entries.filter((entry) => !entry.skipped && entry.chosen).map((entry) => entry.chosen);
+                const unique = new Map();
+                for (const track of selected) if (!unique.has(track.numberId)) unique.set(track.numberId, track);
+                const tracks = [...unique.values()];
+                const expected = [...original.filter((id) => !unique.has(id)), ...unique.keys()];
+                const overlap = original.filter((id) => unique.has(id)).length;
+                plan = { accountId, playlist, original, tracks, expected, attempted: new Set(), retryIds: new Set() };
+                status.textContent = `「${playlist.name}」将收录 ${tracks.length} 首，其中 ${overlap} 首已存在。导入曲目将按 RYM 清单顺序集中排列在末尾。`
+                    + (selected.length > tracks.length ? ` 重复匹配的 ${selected.length - tracks.length} 条只保留首次出现。` : '')
+                    + (entries.length > selected.length ? ` 本次跳过 ${entries.length - selected.length} 条。` : '');
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                busy = false;
+                refresh();
+            }
+        }
+
+        async function submit(only) {
+            if (!plan || busy || complete || (only && !plan.retryIds.has(only))) return;
+            busy = true;
+            refresh();
+            try {
+                const run = () => runMusicImport(service, plan, only, (message) => { status.textContent = message; });
+                complete = navigator.locks ? await navigator.locks.request(`rymtk-playlist-${plan.accountId}-${plan.playlist.id}`, run) : await run();
+                status.textContent = complete ? `已核对「${plan.playlist.name}」中 ${plan.tracks.length} 首曲目及顺序。` : '已完成这首曲目的核对，可继续导入剩余曲目。';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                busy = false;
+                refresh();
+            }
+        }
+
+        entries.forEach(createEntry);
+        target.addEventListener('change', clearReview);
+        target.append(new Option('选择自建歌单', ''));
+        refresh();
+    }
+
+    // #endregion
 
     function playLinks(data) {
         const query = [data.artist, data.title].filter(Boolean).join(' ');
@@ -3444,7 +3828,7 @@
                         if (next) await wait(450);
                     }
                     if (next) throw new Error('清单超过 100 页，已停止读取。');
-                    if (body.isConnected) showPlaylistExport(rows);
+                    if (body.isConnected) showPlaylistExport(rows, cleanText(document.querySelector('h1')) || 'RYM 清单');
                 } catch (error) {
                     status.textContent = error.message;
                     if (rows.length && body.isConnected) body.append(button('导出已读取条目', () => showPlaylistExport(rows)));
@@ -3474,7 +3858,7 @@
         return tracks;
     }
 
-    function showPlaylistExport(rows) {
+    function showPlaylistExport(rows, listName = '') {
         openModal('生成歌单文本', (body) => {
             const entries = rows.map(({ data }) => {
                 const song = /^\/(?:release\/)?song\//.test(data.key);
@@ -3490,7 +3874,7 @@
             preview.wrap = 'soft';
             preview.setAttribute('aria-label', '歌单文本预览');
             const controls = element('div', '', 'rymtk-tools');
-            const load = button('读取专辑曲目', loadTracks);
+            const load = button('读取专辑曲目', () => loadTracks(entries.filter((entry) => entry.album && !entry.tracks)));
             const copy = button('复制歌单文本', async () => {
                 const ok = await copyText(preview.value);
                 copy.textContent = ok ? '已复制' : '复制失败，可在预览中选择';
@@ -3498,6 +3882,8 @@
             });
             const save = button('下载 TXT', () => download(preview.value, exportFilename('playlist.txt'), 'text/plain;charset=utf-8'));
             controls.append(load, copy, save);
+            const links = listName ? element('div', '', 'rymtk-tools rymtk-import-links') : null;
+            const importHint = links ? element('p', '读取专辑曲目后，可到音乐平台预览并批量导入。') : null;
             const choices = element('div', '', 'rymtk-playlist-choices');
             for (const entry of entries.filter((record) => record.album)) {
                 const field = element('div');
@@ -3507,12 +3893,18 @@
                 select.hidden = true;
                 const status = element('p', '待读取曲目。');
                 label.append(element('strong', name), select);
-                field.append(label, status);
+                const retry = button('重试读取此专辑', () => loadTracks([entry]));
+                retry.hidden = true;
+                field.append(label, status, retry);
                 choices.append(field);
                 entry.select = select;
                 entry.status = status;
+                entry.retry = retry;
             }
-            body.append(info, controls, preview, choices);
+            body.append(info, controls, preview);
+            if (links) body.append(importHint, links);
+            body.append(choices);
+            let reading = false;
 
             function refresh() {
                 const lines = entries.filter((entry) => entry.selected?.title && entry.selected?.artist)
@@ -3521,13 +3913,44 @@
                 copy.textContent = '复制歌单文本';
                 copy.disabled = save.disabled = !lines.length;
                 info.textContent = `已生成 ${lines.length} 首 · 未选入 ${entries.length - lines.length} 条`;
+                if (!links) return;
+                links.hidden = reading || entries.some((entry) => entry.album && !entry.attempted);
+                importHint.hidden = !links.hidden;
             }
 
-            async function loadTracks() {
+            if (links) {
+                for (const [service, provider] of Object.entries(MUSIC_PROVIDERS)) {
+                    const link = linkElement(`批量导入${provider.label}`, '#', 'rymtk-button');
+                    link.addEventListener('click', (event) => {
+                        if (links.hidden) {
+                            event.preventDefault();
+                            return;
+                        }
+                        try {
+                            link.href = musicImportUrl(service, listName, entries.map(({ data, selected, album, tracks }) => [
+                                plainText(data.title),
+                                plainText(selected?.title || (album ? '' : data.title)),
+                                plainText(selected?.artist || data.artist),
+                                Boolean(tracks && !selected),
+                            ]));
+                        } catch (error) {
+                            event.preventDefault();
+                            info.textContent = error.message;
+                        }
+                    });
+                    links.append(link);
+                }
+            }
+
+            async function loadTracks(batch) {
+                if (reading) return;
+                reading = true;
                 load.disabled = true;
-                for (const entry of entries.filter((record) => record.album && !record.tracks)) {
+                refresh();
+                for (const entry of batch) {
                     if (!body.isConnected) return;
-                    const { data, select, status } = entry;
+                    const { data, select, status, retry } = entry;
+                    retry.hidden = true;
                     status.textContent = '正在读取…';
                     try {
                         const tracks = await playlistReleaseTracks(new URL(data.url, location.origin));
@@ -3553,12 +3976,16 @@
                         choose();
                     } catch (error) {
                         status.textContent = error.message;
+                        retry.hidden = false;
                     }
+                    entry.attempted = true;
                     await wait(450);
                 }
+                reading = false;
                 const unresolved = entries.some((entry) => entry.album && !entry.tracks);
                 load.textContent = unresolved ? '重试未读取专辑' : '专辑曲目已读取';
                 load.disabled = !unresolved;
+                refresh();
             }
 
             load.hidden = !entries.some((entry) => entry.album);
@@ -4520,9 +4947,10 @@
 
     const musicService = Object.keys(MUSIC_PROVIDERS).find((service) =>
         location.origin === new URL(MUSIC_PROVIDERS[service].endpoint).origin);
+    const musicImport = location.hash.startsWith(MUSIC_IMPORT_HASH);
     if (musicService && (location.origin + location.pathname !== MUSIC_PROVIDERS[musicService].endpoint
-        || location.hash !== MUSIC_SEARCH_HASH)) return;
-    const start = musicService ? () => renderMusicSearchPage(musicService) : mount;
+        || (!musicImport && location.hash !== MUSIC_SEARCH_HASH))) return;
+    const start = musicService ? () => (musicImport ? renderMusicImportPage(musicService) : renderMusicSearchPage(musicService)) : mount;
     if (document.body) start();
     else document.addEventListener('DOMContentLoaded', start, { once: true });
 
