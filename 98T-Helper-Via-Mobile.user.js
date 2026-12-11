@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.99
+// @version      1.2.7.100
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.99";
+    const scriptVer = "v1.2.7.100";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -6576,6 +6576,9 @@
 
     function getFollowedAuthorPostsURL() {
         const url = new URL("/forum.php", location.href);
+        // 原站会将没有 mod 的 forum.php 重定向到门户并丢弃自定义参数。
+        url.searchParams.set("mod", "guide");
+        url.searchParams.set("view", "newthread");
         url.searchParams.set(FOLLOWED_AUTHOR_POSTS_PARAM, "1");
         const mobile = isMobileForumLayout() ? "2" : new URLSearchParams(location.search).get("mobile");
         if (mobile === "2" || mobile === "no") url.searchParams.set("mobile", mobile);
