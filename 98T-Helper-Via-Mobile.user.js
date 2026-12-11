@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.100
+// @version      1.2.7.101
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.100";
+    const scriptVer = "v1.2.7.101";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -6681,12 +6681,15 @@
                 (byCells.length > 1 ? byCells[0].querySelector("em") : null);
             if (!dateNode) continue;
             const value = dateNode.querySelector("[title], [datetime]") || dateNode;
-            const text = (value.getAttribute("title") || value.getAttribute("datetime") || value.textContent).trim();
-            const normalized = text.replace(/^(\d{1,2})[-/.月](\d{1,2})日?(?=\s|$)/, now.getFullYear() + "-$1-$2");
+            const dates = [value.getAttribute("title"), value.getAttribute("datetime"), value.textContent].filter(Boolean);
+            const precise = dates.find(text => /\d{1,2}:\d{2}/.test(text));
+            const text = (precise || dates[0] || "").trim();
+            const normalized = text.replace(/^(\d{1,2})[-/.月](\d{1,2})日?(?=\s|$)/, now.getFullYear() + "-$1-$2")
+                .replace(/(\d)T(?=\d{1,2}:\d{2})/, "$1 ");
             const date = parseForumThreadDate(normalized, now);
             if (!date || !Number.isFinite(date.getTime())) continue;
             const board = row.querySelector("td a[href*='mod=forumdisplay'], td a[href^='forum-'], td a[href*='/forum-']");
-            results.set(tid, { tid, title: link.textContent.trim() || "无标题", time: date.getTime(), board: board?.textContent.trim() || "" });
+            results.set(tid, { tid, title: link.textContent.trim() || "无标题", time: date.getTime(), hasTime: Boolean(precise), board: board?.textContent.trim() || "" });
         }
         if ((!results.size && links.length) || doc.querySelector(".threadlist.n5_wdztnr")) {
             throw new Error("原站主题列表未提供发帖时间");
@@ -6700,7 +6703,8 @@
         const today = getLocalDateKey();
         const cached = getJSONValue(cacheKey, {})[key];
         if (!refresh && cached?.date === today && Date.now() - cached.time < 15 * 60 * 1000 &&
-            Array.isArray(cached.posts) && cached.posts.length === cached.count) {
+            Array.isArray(cached.posts) && cached.posts.length === cached.count &&
+            cached.posts.every(post => typeof post.hasTime === "boolean")) {
             return cached;
         }
         // 手机版个人主题列表不返回发帖日期，读取网页版获取发布时间。
@@ -13948,13 +13952,11 @@ const showingFollowedAuthorPosts = (() => {
             task.run().then(task.resolve, task.reject).finally(() => { runningPreviews--; drainPreviews(); });
         }
     }
-    function previewImages(url, { isNeeded = () => true, priority = false, forceReload = false } = {}) {
+    function loadSearchThreadPreview(url, { isNeeded = () => true, priority = false, forceReload = false, needTime = false } = {}) {
         const topic = getPreviewTopicKey(url);
         const saved = getCachedThreadPreview(topic);
-        if (!forceReload && !needsThreadPreviewRefresh(saved, 5)) {
-            const working = getWorkingPreviewUrls(saved);
-            if (working.length) return Promise.resolve(working);
-            return Promise.reject(new Error(saved.imgs.length ? '预览图片暂时无法加载' : '正文没有可预览图片，可打开原帖查看'));
+        if (!forceReload && !needsThreadPreviewRefresh(saved, 5) && (!needTime || typeof saved.time === 'string')) {
+            return Promise.resolve(saved);
         }
         if ((forceReload || saved?.failed?.length) && previewCache.get(url)?.settled) previewCache.delete(url);
         if (previewCache.has(url)) {
@@ -13981,9 +13983,10 @@ const showingFollowedAuthorPosts = (() => {
                 }
                 const entry = getThreadPreviewResult(doc, base);
                 if (!entry) throw new Error('原站未返回可预览的帖子正文，可打开原帖查看');
+                const firstPost = getPostContainers(doc)[0];
+                entry.time = firstPost ? readAuthorPostTime(firstPost, false) : '';
                 storeThreadPreview(topic, retryThreadPreviewResult(entry, saved));
-                if (!entry.imgs.length) throw new Error('正文没有可预览图片，可打开原帖查看');
-                return entry.imgs;
+                return entry;
             } };
             if (priority) previewQueue.unshift(task); else previewQueue.push(task);
         });
@@ -14003,6 +14006,12 @@ const showingFollowedAuthorPosts = (() => {
         });
         drainPreviews();
         return promise;
+    }
+    async function previewImages(url, options) {
+        const entry = await loadSearchThreadPreview(url, options);
+        const working = getWorkingPreviewUrls(entry);
+        if (working.length) return working;
+        throw new Error(entry.imgs.length ? '预览图片暂时无法加载' : '正文没有可预览图片，可打开原帖查看');
     }
     async function openPreview(record, forceReload = false) {
         const modal = dialog('图片预览', true);
@@ -14237,6 +14246,22 @@ const showingFollowedAuthorPosts = (() => {
             window.addEventListener('scroll', checkPreviewViewport, { passive: true });
         }
 
+        function renderPostTime(time, published, hasTime) {
+            time.dateTime = hasTime ? published.toISOString() : getLocalDateKey(published);
+            time.textContent = hasTime
+                ? published.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+                : time.dateTime;
+        }
+
+        function sortPosts() {
+            const ordered = [...records.values()].sort((a, b) => b.time - a.time || Number(b.tid) - Number(a.tid));
+            let next = list.firstElementChild;
+            for (const { item } of ordered) {
+                if (item === next) next = next.nextElementSibling;
+                else list.insertBefore(item, next);
+            }
+        }
+
         function addPosts(author, posts) {
             for (const post of posts) {
                 const key = `tid:${post.tid}`;
@@ -14245,21 +14270,27 @@ const showingFollowedAuthorPosts = (() => {
                 const item = el('li');
                 const heading = el('h3');
                 heading.append(el('a', { href: link.href, target: '_blank', rel: 'noopener noreferrer' }, post.title));
-                const published = new Date(post.time);
-                const time = published.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+                const time = el('time');
+                renderPostTime(time, new Date(post.time), post.hasTime);
                 const meta = el('p', { class: 's98-status' }, [author, post.board].filter(Boolean).join(' · ') + ' · ');
-                meta.append(el('time', { datetime: published.toISOString() }, time));
+                meta.append(time);
                 item.append(heading, meta);
                 const record = { key, url: link.href, time: post.time, tid: post.tid };
                 records.set(key, record);
                 mountRecord(record, item, list);
+                if (!post.hasTime) {
+                    loadSearchThreadPreview(record.url, { needTime: true, isNeeded: () => item.isConnected })
+                        .then(entry => {
+                            const published = entry.time && parseForumThreadDate(entry.time, new Date());
+                            if (!published || !item.isConnected || getLocalDateKey(published) !== getLocalDateKey(new Date(post.time))) return;
+                            record.time = published.getTime();
+                            renderPostTime(time, published, true);
+                            sortPosts();
+                        })
+                        .catch(error => debugLog('读取关注帖子发布时间失败', error));
+                }
             }
-            const ordered = [...records.values()].sort((a, b) => b.time - a.time || Number(b.tid) - Number(a.tid));
-            let next = list.firstElementChild;
-            for (const { item } of ordered) {
-                if (item === next) next = next.nextElementSibling;
-                else list.insertBefore(item, next);
-            }
+            sortPosts();
             observePreviews();
         }
 
