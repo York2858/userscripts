@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.4
+// @version      1.8.11
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -38,6 +38,7 @@
     // 榜单界面只在 /charts/ 下挂载；去广告则全站生效。
     const IS_CHART_PAGE = /^\/charts(?:\/|$)/.test(location.pathname);
     const RYM_LIST_PAGE = /^(\/list\/[^/]+\/[^/]+)(?:\/(\d+))?\/?$/;
+    const RYM_LIST_ENTRY_SELECTOR = 'tr:is(.trodd,.treven) > td.main_entry';
     const MARK_KEY = 'rymtk:marks';
     const SNAPSHOT_KEY = 'rymtk:snapshots';
     const POSITION_KEY = 'rymtk:eye-position';
@@ -306,13 +307,20 @@
     }
 
     function isListItem(el) {
-        const links = itemLinks(el);
-        return links.length >= 1 && links.length <= 4;
+        const entry = rymListEntry(el);
+        const links = itemLinks(entry || el);
+        return links.length >= 1 && (!!entry || links.length <= 4 || el.matches('.disco_release'));
     }
 
     function genericItemSignature(el) {
+        if (rymListEntry(el)) return 'RYM list entry';
         const classes = [...el.classList].filter((name) => !name.startsWith('rymtk-'));
         return `${el.tagName}|${classes.join(' ')}`;
+    }
+
+    function rymListEntry(item) {
+        return item.matches('tr.trodd, tr.treven') && RYM_LIST_PAGE.test(location.pathname)
+            ? item.querySelector(':scope > td.main_entry') : null;
     }
 
     // 从一条歌曲/专辑链接往上爬，找到「同一父元素下重复出现」的那个块，
@@ -370,7 +378,8 @@
             .filter((link) => !isOwnNode(link) && !link.closest(CHART_SECTION_SELECTOR));
         const items = new Set();
         for (const link of links) {
-            const item = repeatedItemFor(link);
+            const listEntry = RYM_LIST_PAGE.test(location.pathname) ? link.closest(RYM_LIST_ENTRY_SELECTOR) : null;
+            const item = listEntry?.parentElement || link.closest('.disco_release') || repeatedItemFor(link);
             if (item) items.add(item);
         }
         const byParent = new Map();
@@ -382,7 +391,7 @@
         }
         const lists = [];
         for (const [container, group] of byParent) {
-            if (group.length < 2) continue;
+            if (group.length < 2 && !group[0].matches('.disco_release')) continue;
             // 同一个容器可能混着专辑和单曲，以占多数的类型为准。
             const songs = group.filter((el) => el.querySelector('a[href*="/song/"]')).length;
             const kind = songs * 2 > group.length ? 'songs' : 'albums';
@@ -550,7 +559,8 @@
     }
 
     function genericTitleLink(item) {
-        return itemLinks(item).find((link) => cleanText(link)) || item.querySelector(GENERIC_LINK_SELECTOR);
+        const entry = rymListEntry(item);
+        return itemLinks(entry || item).find((link) => cleanText(link)) || item.querySelector(GENERIC_LINK_SELECTOR);
     }
 
     function readItemRatings(item) {
@@ -1244,8 +1254,12 @@
                 .rymtk-music-header,.rymtk-music-results-body {padding-left:12px;padding-right:12px}
                 .rymtk-music-account {padding:4px 12px max(4px,env(safe-area-inset-bottom))}
             }
-            .rymtk-playlist-choices label {display:grid;gap:4px;margin:8px 0}
-            .rymtk-playlist-choices select {min-height:34px;max-width:100%}
+            .rymtk-modal:has(.rymtk-playlist-preview) {display:flex;flex-direction:column;overflow:hidden}
+            .rymtk-modal:has(.rymtk-playlist-preview) .rymtk-modal-head {flex:none}
+            .rymtk-modal:has(.rymtk-playlist-preview) .rymtk-modal-body {min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
+            .rymtk-playlist-choices label {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;margin:8px 0;overflow-wrap:anywhere}
+            .rymtk-playlist-choices select {width:100%;min-width:0;min-height:40px;padding:0 8px;border:1px solid #33455f;
+                border-radius:7px;background:#0d1520;color:#e8eef8;text-overflow:ellipsis}
             .rymtk-stat-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
             .rymtk-stat {padding:8px 10px;border:1px solid #2b3d55;border-radius:9px;background:#182335}
             .rymtk-stat span {display:block;color:#8fa4c0;font-size:11px}
@@ -1275,6 +1289,7 @@
             .rymtk-lastfm-log[hidden] {display:none!important}
             .rymtk-export-preview {margin:8px 0 0;padding:8px;max-height:190px;max-width:100%;overflow:auto;border:1px solid #2b3d55;
                 border-radius:8px;background:#0d1520;color:#b9c9dd;font:11px/1.5 ui-monospace,monospace;white-space:pre}
+            .rymtk-playlist-preview {display:block;width:100%;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere}
             .rymtk-menu {position:fixed;z-index:2147483605;display:grid;gap:1px;min-width:210px;max-height:70vh;overflow:auto;
                 padding:5px;border:1px solid #45597a;border-radius:10px;background:#131b27;box-shadow:0 14px 44px #000a}
             .rymtk-menu-backdrop {position:fixed;inset:0;z-index:2147483604;background:transparent}
@@ -1294,6 +1309,11 @@
                     bottom:calc(8px + env(safe-area-inset-bottom))!important;width:auto!important;max-height:64vh!important}
                 .rymtk-ui.rymtk-eye {width:44px;height:44px}
                 .rymtk-actions button {width:28px;height:28px}
+                .rymtk-user-list-table td.list_art {width:clamp(48px,16vw,68px)}
+                .rymtk-user-list-table td.list_art img {width:100%;height:auto}
+                .rymtk-user-list-table td.main_entry > .rymtk-actions {
+                    display:flex;width:max-content;max-width:100%;flex-wrap:wrap;margin:4px 0 0
+                }
                 .page_charts_section_charts_item_title:has(.rymtk-name-line) {display:block}
                 .page_charts_section_charts_item_title .rymtk-actions {margin:3px 0 0}
                 .rymtk-chart-actions-inline .page_charts_section_charts_item_title:has(.rymtk-name-line) {
@@ -1307,9 +1327,31 @@
                 .rymtk-artist-action-row {display:flex;align-items:center;gap:4px;inline-size:100%;min-inline-size:0}
                 .rymtk-artist-action-row .rymtk-name-line {align-self:auto}
                 .rymtk-artist-action-row .rymtk-actions {flex:none;margin:0}
+                .disco_release .disco_info:has(> a img.image_release):has(> .disco_mainline):has(> .rymtk-disco-action-row) {
+                    display:grid;grid-template-columns:clamp(34px,11vw,44px) minmax(0,1fr);
+                    grid-template-areas:"cover title" "cover controls";column-gap:8px;row-gap:3px;align-items:center
+                }
+                .disco_release .disco_info:has(> .disco_mainline):has(> .rymtk-disco-action-row) > a:has(img.image_release) {
+                    display:block;grid-area:cover;margin:0;min-inline-size:0
+                }
+                .disco_release .disco_info:has(> .disco_mainline):has(> .rymtk-disco-action-row) > a img.image_release {
+                    display:block;float:none;margin:0;inline-size:100%;block-size:auto;aspect-ratio:1;object-fit:contain
+                }
+                .disco_release .disco_info > .disco_mainline {grid-area:title}
+                .disco_release .disco_info:has(> a img.image_release) > .rymtk-disco-action-row {grid-area:controls;margin-block-start:0}
+                .disco_release .disco_info > .rymtk-discography-score {grid-column:2}
                 .rymtk-disco-action-row {gap:6px}
                 .rymtk-disco-action-row .rymtk-actions button {width:24px;height:24px;font-size:11px}
                 .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
+            }
+            @media (max-width:640px) and (prefers-reduced-motion:no-preference) {
+                .disco_release .rymtk-name-scroll > .rymtk-name-text {
+                    animation:rymtk-discography-scroll var(--rymtk-disco-scroll-duration) linear infinite alternate
+                }
+                @keyframes rymtk-discography-scroll {
+                    0%,14% {transform:translateX(0)}
+                    86%,100% {transform:translateX(var(--rymtk-disco-scroll-end))}
+                }
             }
         `;
         (document.head || document.documentElement).append(style);
@@ -1860,10 +1902,16 @@
         const textWidth = text.offsetWidth;
         const scrolling = marqueeSpeed > 0 && width > 0 && textWidth - width > 1;
         if (scrolling) {
-            name.style.setProperty('--rymtk-scroll-end', `${width}px`);
-            name.style.setProperty('--rymtk-scroll-duration', `${(textWidth + width) / marqueeSpeed}s`);
-            // 页面刚加载时从行首显示，后续每轮都从左边进入。
-            name.style.setProperty('--rymtk-scroll-delay', `${-textWidth / marqueeSpeed}s`);
+            if (mobileChartLayout.matches && name.closest('.disco_release')) {
+                const overflow = textWidth - width;
+                name.style.setProperty('--rymtk-disco-scroll-end', `${-overflow}px`);
+                name.style.setProperty('--rymtk-disco-scroll-duration', `${overflow / (0.72 * marqueeSpeed)}s`);
+            } else {
+                name.style.setProperty('--rymtk-scroll-end', `${width}px`);
+                name.style.setProperty('--rymtk-scroll-duration', `${(textWidth + width) / marqueeSpeed}s`);
+                // 页面刚加载时从行首显示，后续每轮都从左边进入。
+                name.style.setProperty('--rymtk-scroll-delay', `${-textWidth / marqueeSpeed}s`);
+            }
         }
         name.classList.toggle('rymtk-name-scroll', scrolling);
     }
@@ -1937,6 +1985,7 @@
         }
         for (const item of items) {
             syncCoverScore(item, readItemRatings(item));
+            if (rymListEntry(item)) continue;
             const title = item.querySelector('.page_charts_section_charts_item_title a[href*="/release/"], .page_charts_section_charts_item_title a[href*="/song/"]')
                 || item.querySelector('.disco_mainline a[href*="/release/"], .disco_mainline a[href*="/song/"]')
                 || genericTitleLink(item);
@@ -1991,8 +2040,10 @@
             || row.el.querySelector('.disco_info')
             || row.el.querySelector('.page_artist_songs_song_info')
             || row.el.querySelector('.page_charts_section_charts_item_credited_links_primary')?.parentElement
+            || rymListEntry(row.el)
             || row.el;
         if (host.closest('a')) host = row.el;
+        if (host.matches(RYM_LIST_ENTRY_SELECTOR)) host.closest('table')?.classList.add('rymtk-user-list-table');
         host.append(wrap);
         row.actions = { wrap, delta, star, heard, play, hide, host, artistLine: null, discoLine: null, rankPlacement: null };
     }
@@ -3305,10 +3356,15 @@
 
     function readRymListEntries(doc, base) {
         const container = doc.querySelector('#list_items, #user_list, .list_table, .list_items, .list_entries');
+        const cells = [...doc.querySelectorAll(RYM_LIST_ENTRY_SELECTOR)];
+        const links = cells.length
+            ? cells.flatMap((cell) => itemLinks(cell))
+            : (container || doc).querySelectorAll(GENERIC_LINK_SELECTOR);
         const entries = new Map();
-        for (const link of (container || doc).querySelectorAll(GENERIC_LINK_SELECTOR)) {
+        for (const link of links) {
             if (link.closest('.list_item_comment, .list_comment, .list_notes, .list_description')) continue;
-            const row = link.closest(container ? '.list_item, .list_entry, tr, li' : '.list_item, .list_entry');
+            const row = cells.length ? link.closest(RYM_LIST_ENTRY_SELECTOR)?.parentElement
+                : link.closest(container ? '.list_item, .list_entry, tr, li' : '.list_item, .list_entry');
             if (!row || entries.has(row) || row.closest('header, footer, nav')) continue;
             let url;
             try { url = new URL(link.getAttribute('href'), base); } catch { continue; }
@@ -3407,16 +3463,17 @@
             });
             const info = element('p');
             info.setAttribute('role', 'status');
-            const preview = element('textarea', '', 'rymtk-export-preview');
+            const preview = element('textarea', '', 'rymtk-export-preview rymtk-playlist-preview');
             preview.readOnly = true;
             preview.rows = 8;
-            preview.style.width = '100%';
+            preview.wrap = 'soft';
             preview.setAttribute('aria-label', '歌单文本预览');
             const controls = element('div', '', 'rymtk-tools');
             const load = button('读取专辑曲目', loadTracks);
             const copy = button('复制歌单文本', async () => {
                 const ok = await copyText(preview.value);
-                flash(ok ? '歌单文本已复制。' : '复制失败，可在预览里手动选择。');
+                copy.textContent = ok ? '已复制' : '复制失败，可在预览中选择';
+                if (!ok) preview.select();
             });
             const save = button('下载 TXT', () => download(preview.value, exportFilename('playlist.txt'), 'text/plain;charset=utf-8'));
             controls.append(load, copy, save);
@@ -3440,6 +3497,7 @@
                 const lines = entries.filter((entry) => entry.selected?.title && entry.selected?.artist)
                     .map(({ selected }) => `${plainText(selected.title)} - ${plainText(selected.artist)}`);
                 preview.value = lines.join('\n');
+                copy.textContent = '复制歌单文本';
                 copy.disabled = save.disabled = !lines.length;
                 info.textContent = `已生成 ${lines.length} 首 · 未选入 ${entries.length - lines.length} 条`;
             }
