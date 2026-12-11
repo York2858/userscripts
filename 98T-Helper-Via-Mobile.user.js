@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.98
+// @version      1.2.7.99
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.98";
+    const scriptVer = "v1.2.7.99";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -108,6 +108,7 @@
     ];
 
     const baseURL = `https://${window.location.host}`;
+    const forumHostPattern = /(?:^|\.)(?:sehuatang\.(?:net|org)|30fjp\.com|dmn12\.vip|jq2t4\.com|kpqq4\.com|md5cr\.com|xo6c5\.com)$/i;
     // #endregion
 
     // #region Toast 通知系统
@@ -654,6 +655,21 @@
                 flex: 1;
             }
             .bgsh-dialog-body::-webkit-scrollbar { width: 5px; }
+            .bgsh-follow-posts-entry {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                margin-bottom: 12px;
+                padding: 9px 11px;
+                border: 1px solid rgba(247,151,30,.26);
+                border-radius: 11px;
+                background: rgba(255,157,0,.12);
+                color: #7a4615;
+                font-weight: 700;
+            }
+            .bgsh-follow-posts-entry span { font-size: 12px; font-weight: 500; }
+            [data-bgsh-theme="dark"] .bgsh-follow-posts-entry { color: var(--bgsh-text-dark); }
             .bgsh-attachment-list {
                 display: grid;
                 gap: 8px;
@@ -6556,6 +6572,16 @@
         return url.href;
     }
 
+    const FOLLOWED_AUTHOR_POSTS_PARAM = "bgshFollowedPosts";
+
+    function getFollowedAuthorPostsURL() {
+        const url = new URL("/forum.php", location.href);
+        url.searchParams.set(FOLLOWED_AUTHOR_POSTS_PARAM, "1");
+        const mobile = isMobileForumLayout() ? "2" : new URLSearchParams(location.search).get("mobile");
+        if (mobile === "2" || mobile === "no") url.searchParams.set("mobile", mobile);
+        return url.href;
+    }
+
     const FOLLOW_AUTHOR_UID_KEY = "bgshFollowAuthorProfileUIDs";
 
     function getForumAuthorUID(href, base = baseURL) {
@@ -6656,7 +6682,8 @@
             const normalized = text.replace(/^(\d{1,2})[-/.月](\d{1,2})日?(?=\s|$)/, now.getFullYear() + "-$1-$2");
             const date = parseForumThreadDate(normalized, now);
             if (!date || !Number.isFinite(date.getTime())) continue;
-            results.set(tid, { tid, title: link.textContent.trim() || "无标题", date });
+            const board = row.querySelector("td a[href*='mod=forumdisplay'], td a[href^='forum-'], td a[href*='/forum-']");
+            results.set(tid, { tid, title: link.textContent.trim() || "无标题", time: date.getTime(), board: board?.textContent.trim() || "" });
         }
         if ((!results.size && links.length) || doc.querySelector(".threadlist.n5_wdztnr")) {
             throw new Error("原站主题列表未提供发帖时间");
@@ -6664,62 +6691,70 @@
         return results;
     }
 
-    async function getAuthorTodayUpdateInfo(author) {
-        var cache = getJSONValue("bgshAuthorTodayThreadInfoCacheV4", {});
-        if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-        var key = "author:" + author.toLocaleLowerCase();
-        var today = getLocalDateKey();
-        var cached = cache[key];
-        if (cached && cached.date === today && Date.now() - Number(cached.time || 0) < 15 * 60 * 1000) {
-            return {
-                count: Number(cached.count) || 0,
-                latestTime: Number(cached.latestTime) || 0,
-                latestTitles: Array.isArray(cached.latestTitles) ? cached.latestTitles : [],
-                latestTids: Array.isArray(cached.latestTids) ? cached.latestTids : []
-            };
+    async function getAuthorTodayUpdateInfo(author, refresh = false) {
+        const cacheKey = "bgshAuthorTodayThreadInfoCacheV4";
+        const key = "author:" + author.toLocaleLowerCase();
+        const today = getLocalDateKey();
+        const cached = getJSONValue(cacheKey, {})[key];
+        if (!refresh && cached?.date === today && Date.now() - cached.time < 15 * 60 * 1000 &&
+            Array.isArray(cached.posts) && cached.posts.length === cached.count) {
+            return cached;
         }
-        // 手机版个人主题列表不返回发帖日期，只对统计请求使用网页版数据。
+        // 手机版个人主题列表不返回发帖日期，读取网页版获取发布时间。
         let url = new URL(getAuthorThreadsURL(author));
         url.searchParams.set("mobile", "no");
         const itemsByTid = new Map();
-        for (;;) {
-            const doc = new DOMParser().parseFromString(await fetchText(url.href, {}, 10000), "text/html");
-            if (!cachedFollowAuthorUID(author)) rememberFollowAuthorUID(author, findFollowAuthorUID(doc, author, url.href));
-            const message = doc.querySelector("#messagetext")?.textContent.trim();
-            if (message && !doc.querySelector("#delform, #threadlisttableid")) throw new Error(message);
-            const page = extractAuthorThreadDates(doc, new Date());
-            for (const [tid, item] of page) {
-                if (getLocalDateKey(item.date) === today) itemsByTid.set(tid, item);
+        let incomplete = false;
+        try {
+            for (;;) {
+                const doc = new DOMParser().parseFromString(await fetchText(url.href, {}, 10000), "text/html");
+                if (!cachedFollowAuthorUID(author)) rememberFollowAuthorUID(author, findFollowAuthorUID(doc, author, url.href));
+                if (!doc.querySelector("#delform, #threadlisttableid, #threadlist, .tl, .threadlist")) {
+                    throw new Error(doc.querySelector("#messagetext")?.textContent.trim() || "原站未返回作者主题列表");
+                }
+                const page = extractAuthorThreadDates(doc, new Date());
+                let hasToday = false;
+                for (const [tid, item] of page) {
+                    if (getLocalDateKey(new Date(item.time)) !== today) continue;
+                    itemsByTid.set(tid, item);
+                    hasToday = true;
+                }
+                const next = doc.querySelector(".pg a.nxt[href]")?.getAttribute("href");
+                if (!next || !hasToday) break;
+                const target = new URL(next, url);
+                const pageNumber = Number(target.searchParams.get("page"));
+                if (target.origin !== url.origin || target.pathname !== url.pathname ||
+                    target.searchParams.get("mod") !== "space" || target.searchParams.get("do") !== "thread" ||
+                    !Number.isSafeInteger(pageNumber) || pageNumber <= Number(url.searchParams.get("page") || 1)) break;
+                target.searchParams.set("mobile", "no");
+                url = target;
             }
-            const next = doc.querySelector(".pg a.nxt[href]")?.getAttribute("href");
-            if (!next || !page.size || [...page.values()].some(item => getLocalDateKey(item.date) < today)) break;
-            const target = new URL(next, url);
-            const pageNumber = Number(target.searchParams.get("page"));
-            if (target.origin !== url.origin || target.pathname !== url.pathname ||
-                target.searchParams.get("mod") !== "space" || target.searchParams.get("do") !== "thread" ||
-                !Number.isSafeInteger(pageNumber) || pageNumber <= Number(url.searchParams.get("page") || 1)) break;
-            target.searchParams.set("mobile", "no");
-            url = target;
+        } catch (error) {
+            if (!itemsByTid.size) throw error;
+            incomplete = true;
+            debugLog("读取作者后续主题失败:", author, error);
         }
-        const items = [...itemsByTid.values()].sort((a, b) => b.date - a.date);
-        var info = {
-            count: items.length,
-            latestTime: items.length ? items[0].date.getTime() : 0,
-            latestTitles: items.slice(0, 5).map(function(item) { return item.title; }),
-            latestTids: items.slice(0, 20).map(function(item) { return item.tid; })
+        const posts = [...itemsByTid.values()].sort((a, b) => b.time - a.time);
+        const info = {
+            count: posts.length,
+            latestTime: posts[0]?.time || 0,
+            latestTitles: posts.slice(0, 5).map(item => item.title),
+            latestTids: posts.slice(0, 20).map(item => item.tid),
+            posts
         };
+        if (incomplete) return { ...info, incomplete };
         // 并发统计时重新读取最新缓存，避免不同作者的结果互相覆盖。
-        cache = getJSONValue("bgshAuthorTodayThreadInfoCacheV4", {});
+        let cache = getJSONValue(cacheKey, {});
         if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-        cache[key] = { date: today, time: Date.now(), count: info.count, latestTime: info.latestTime, latestTitles: info.latestTitles, latestTids: info.latestTids };
-        setJSONValue("bgshAuthorTodayThreadInfoCacheV4", cache);
+        cache[key] = { date: today, time: Date.now(), ...info };
+        setJSONValue(cacheKey, cache);
         return info;
     }
 
     const FOLLOWED_AUTHOR_SEEN_KEY = "bgshFollowAuthorSeenUpdatesV1";
 
     function getFollowedAuthorUpdateSignature(info) {
-        if (!info || Number(info.count || 0) <= 0) return "";
+        if (!info || info.incomplete || Number(info.count || 0) <= 0) return "";
         var latestTids = Array.isArray(info.latestTids) ? info.latestTids.filter(Boolean) : [];
         var latestTitle = Array.isArray(info.latestTitles) && info.latestTitles.length
             ? String(info.latestTitles[0])
@@ -6776,37 +6811,21 @@
             (unread ? "（有未读更新，点击作者查看后标记已读）" : "") + titlePreview;
     }
 
-    async function loadFollowedAuthorTodayCounts(authors, badgeMap, itemMap, onUpdated) {
-        var queue = authors.slice();
-        var worker = async function() {
+    async function loadFollowedAuthorTodayUpdates(authors, onUpdated, refresh = false) {
+        const queue = authors.slice();
+        async function worker() {
             while (queue.length) {
-                var author = queue.shift();
-                var badge = badgeMap.get(author);
+                const author = queue.shift();
+                let info = null;
                 try {
-                    var info = await getAuthorTodayUpdateInfo(author);
-                    if (!badge || !badge.isConnected) continue;
-                    var unread = isFollowedAuthorUpdateUnread(author, info);
-                    renderFollowedAuthorBadge(badge, author, info, unread);
-                    var item = itemMap && itemMap.get(author);
-                    if (item) {
-                        item.dataset.updateTime = String(info.latestTime || 0);
-                        item.dataset.updateCount = String(info.count || 0);
-                        item.dataset.updateUnread = unread ? "1" : "0";
-                        item.__bgshAuthorUpdateInfo = info;
-                        item.title = badge.title;
-                        var authorLink = item.querySelector ? item.querySelector("a") : null;
-                        if (authorLink) authorLink.title = badge.title;
-                    }
-                    if (typeof onUpdated === "function") onUpdated(author, info);
+                    info = await getAuthorTodayUpdateInfo(author, refresh);
                 } catch (error) {
-                    if (badge && badge.isConnected) { badge.textContent = "!"; badge.title = "统计失败，请稍后重试"; }
                     debugLog("统计作者今日更新失败:", author, error);
                 }
+                onUpdated(author, info);
             }
-        };
-        var workers = [];
-        for (var i = 0; i < Math.min(3, authors.length); i++) workers.push(worker());
-        await Promise.all(workers);
+        }
+        await Promise.all(Array.from({ length: Math.min(3, authors.length) }, worker));
     }
 
     function showFollowedAuthorsDialog() {
@@ -6831,6 +6850,9 @@
         header.append(title, closeButton);
 
         var body = createElement("div", { className: "bgsh-dialog-body" });
+        const postsEntry = createElement("a", { className: "bgsh-follow-posts-entry", text: "📄 详细帖子", attrs: { href: getFollowedAuthorPostsURL() } });
+        postsEntry.append(createElement("span", { text: "查看今日更新 ›" }));
+        body.append(postsEntry);
         var actions = createElement("div");
         Object.assign(actions.style, { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "10px" });
         var dragHint = createElement("span", { text: "可用作者旁的下拉框切换分组" });
@@ -7172,12 +7194,24 @@
 
         refreshAuthorGroupOptions();
         sortAuthorElements();
-        if (authors.length) {
-            loadFollowedAuthorTodayCounts(authors, badgeMap, itemMap, function() {
-                if (sortByUpdate) sortAuthorElements();
-                else renderGroupCounts();
-            });
-        }
+        loadFollowedAuthorTodayUpdates(authors, function(author, info) {
+            const badge = badgeMap.get(author);
+            if (!badge?.isConnected) return;
+            if (!info || info.incomplete) {
+                badge.textContent = "!";
+                badge.title = "统计失败，请稍后重试";
+                return;
+            }
+            const unread = isFollowedAuthorUpdateUnread(author, info);
+            renderFollowedAuthorBadge(badge, author, info, unread);
+            const item = itemMap.get(author);
+            item.dataset.updateTime = String(info.latestTime);
+            item.dataset.updateCount = String(info.count);
+            item.dataset.updateUnread = unread ? "1" : "0";
+            item.__bgshAuthorUpdateInfo = info;
+            item.title = item.querySelector("a").title = badge.title;
+            if (sortByUpdate) sortAuthorElements();
+        });
 
         var close = function() { overlay.remove(); };
         closeButton.addEventListener("click", close);
@@ -12395,7 +12429,7 @@ async function main() {
         if (restoreQuickReplyReturn(page)) return;
         resumeManualRatingPreferences(page);
         const model = page.searchParams.get("mod");
-        const knownForum = /(?:^|\.)(?:sehuatang\.(?:net|org)|30fjp\.com|dmn12\.vip|jq2t4\.com|kpqq4\.com|md5cr\.com|xo6c5\.com)$/i.test(page.hostname);
+        const knownForum = forumHostPattern.test(page.hostname);
         const isPortal = knownForum && /\/portal\.php$/i.test(page.pathname) && (!model || model === "index");
         const isThread = knownForum && getPostPageTid(page) && getThreadPostList(document);
         if (!/色花堂|98堂/.test(document.title) && !isFavoritePageURL(page.href) && !isPortal && !isThread) {
@@ -12447,7 +12481,7 @@ async function main() {
     // #region 搜索加强版（内嵌：98堂搜索加强版 v1.9.5）
     // 来源：98堂搜索加强版 v1.9.5（作者 etai2019；优化修改 Codex），GPL-3.0 许可。完整内嵌，保留其自身页面界面与样式。
     // 对外暴露 window.__bgshSearchEnhancer，供主设置「搜索」页签读写。
-(() => {
+const showingFollowedAuthorPosts = (() => {
     'use strict';
     if (window.top !== window.self) return; // 原脚本 @noframes：不在 iframe 内运行
     if (document.getElementById('s98-installed')) return;
@@ -13772,6 +13806,18 @@ async function main() {
         .s98-result-list>.s98-result h3 a{white-space:normal!important;overflow-wrap:anywhere}
         .s98-result.s98-read-strike h3 a{text-decoration:line-through!important;opacity:.72}
         .s98-result.s98-read-highlight h3 a{background:#fff0a8!important;color:#654b00!important;border-radius:3px;padding:0 2px}
+        body.bgsh-follow-posts-body{margin:0;padding:0;min-width:0;min-height:100vh;background:#f6f8fa}
+        .bgsh-follow-posts-page{width:100%;max-width:1920px;margin:0 auto;padding:clamp(12px,3vw,28px)}
+        .bgsh-follow-posts-page h1{margin:0;font:700 22px/1.4 system-ui,sans-serif}
+        .bgsh-follow-posts-page .s98-result{background:var(--s98-bg)}
+        .bgsh-follow-posts-page .s98-result h3{margin:0;font:600 16px/1.5 system-ui,sans-serif}
+        .bgsh-follow-posts-page .s98-result p{margin:4px 0 0}
+        .bgsh-follow-posts-page .s98-manual-preview{margin-top:8px}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-body{background:#171c21}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page{--s98-bg:#20272f;--s98-border:#495561;--s98-text:#e4e9ee}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page :is(.s98-status,.s98-inline){color:#bbc8d5}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page a{color:#9dcbff}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page :is(.s98-row > button,.s98-manual-preview,.s98-inline > button){background:#303b46;color:#e4e9ee}
         .s98-history-list{max-height:60vh;overflow:auto}
         .s98-history-entry{align-items:flex-start;border-bottom:1px solid var(--s98-border);padding:7px 0}
         .s98 .s98-history-keyword{font-weight:700;max-width:55%;overflow-wrap:anywhere}
@@ -14002,14 +14048,14 @@ async function main() {
     const records = new Map(), allRecords = [], mounted = new Set();
     const mountedRecords = new WeakMap(), ingestedNodes = new WeakSet();
     let searchRoot, resultHost;
-    function applyResultLayout() {
-        if (!searchRoot) return;
-        const width = searchRoot.getBoundingClientRect().width;
+    function applyResultLayout(root = searchRoot) {
+        if (!root) return;
+        const width = root.getBoundingClientRect().width;
         const available = Math.max(1, Math.min(3, Math.floor((width + 16) / 436)));
         const desired = settings.resultLayout === 'auto' ? (width >= 1800 ? 3 : width >= 1000 ? 2 : 1) : Number(settings.resultLayout);
         const columns = String(Math.min(desired, available));
-        if (searchRoot.style.getPropertyValue('--s98-columns') !== columns) {
-            searchRoot.style.setProperty('--s98-columns', columns);
+        if (root.style.getPropertyValue('--s98-columns') !== columns) {
+            root.style.setProperty('--s98-columns', columns);
             // 列数变化会改变可用宽度，重新按容器宽度约束预览滑动条。
             requestAnimationFrame(() => document.querySelectorAll('.s98-thumbs').forEach(strip => syncPreviewBoxSize(strip, getPreviewSize())));
         }
@@ -14125,7 +14171,7 @@ async function main() {
         const link = titleLink(item);
         return item.querySelector('.searchsummary') || [...item.querySelectorAll('p')].find(p => !p.classList.contains('xg1') && !p.contains(link)) || null;
     }
-    function mountRecord(record, original = null) {
+    function mountRecord(record, original = null, host = resultHost) {
         if (record.item?.isConnected) return record.item;
         const template = document.createElement('template');
         if (!original) template.innerHTML = record.html;
@@ -14149,7 +14195,7 @@ async function main() {
         link.addEventListener('mouseleave', () => clearTimeout(record.hoverTimer)); link.addEventListener('blur', () => clearTimeout(record.hoverTimer));
         link.addEventListener('click', () => { markTopicVisited(record.key); });
         link.addEventListener('auxclick', event => { if (event.button === 1) markTopicVisited(record.key); });
-        if (!item.isConnected) resultHost.append(item);
+        if (!item.isConnected) host.append(item);
         return item;
     }
     function unmountRecord(record) {
@@ -14159,6 +14205,91 @@ async function main() {
         record.item = record.link = record.panel = record.manualPreview = null;
         record.loading = false; record.previewReady = false; record.previewAttempted = false;
     }
+
+    function showFollowedAuthorPostsPage() {
+        const mobile = isMobileForumLayout() ? '2' : new URLSearchParams(location.search).get('mobile');
+        const forum = new URL('/forum.php', location.href);
+        if (mobile) forum.searchParams.set('mobile', mobile);
+        const title = '关注作者的今日更新';
+        const page = el('main', { class: 's98 bgsh-follow-posts-page' });
+        const header = el('header', { class: 's98-toolbar' });
+        const actions = el('div', { class: 's98-row' });
+        const status = el('p', { class: 's98-status', role: 'status' });
+        const list = el('ul', { class: 's98-results s98-result-list', 'aria-label': title });
+        const refresh = button('刷新', () => load(true));
+        actions.append(el('a', { href: forum.href }, '论坛首页'), refresh);
+        header.append(el('h1', {}, title), actions, status);
+        page.append(header, list);
+
+        addStyles();
+        applyTheme(getTheme());
+        applyPreviewSize(getPreviewSize());
+        setupPreviewWheelScaling();
+        document.title = title + ' - 98堂';
+        document.body.classList.add('bgsh-follow-posts-body');
+        document.body.replaceChildren(page);
+        applyResultLayout(list);
+        window.addEventListener('resize', () => applyResultLayout(list));
+        if (!('IntersectionObserver' in window)) {
+            window.addEventListener('scroll', checkPreviewViewport, { passive: true });
+        }
+
+        function addPosts(author, posts) {
+            for (const post of posts) {
+                const key = `tid:${post.tid}`;
+                if (records.has(key)) continue;
+                const link = getFirstThreadPageUrl(forum, post.tid, mobile);
+                const item = el('li');
+                const heading = el('h3');
+                heading.append(el('a', { href: link.href, target: '_blank', rel: 'noopener noreferrer' }, post.title));
+                const published = new Date(post.time);
+                const time = published.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+                const meta = el('p', { class: 's98-status' }, [author, post.board].filter(Boolean).join(' · ') + ' · ');
+                meta.append(el('time', { datetime: published.toISOString() }, time));
+                item.append(heading, meta);
+                const record = { key, url: link.href, time: post.time, tid: post.tid };
+                records.set(key, record);
+                mountRecord(record, item, list);
+            }
+            const ordered = [...records.values()].sort((a, b) => b.time - a.time || Number(b.tid) - Number(a.tid));
+            let next = list.firstElementChild;
+            for (const { item } of ordered) {
+                if (item === next) next = next.nextElementSibling;
+                else list.insertBefore(item, next);
+            }
+            observePreviews();
+        }
+
+        async function load(force = false) {
+            const authors = getFollowedAuthors();
+            for (const record of records.values()) unmountRecord(record);
+            records.clear();
+            if (!authors.length) {
+                status.textContent = '暂无关注作者';
+                return;
+            }
+            refresh.disabled = true;
+            status.textContent = `正在读取 ${authors.length} 位作者的今日更新…`;
+            let completed = 0;
+            let failed = 0;
+            try {
+                await loadFollowedAuthorTodayUpdates(authors, (author, info) => {
+                    completed++;
+                    if (info?.posts.length) addPosts(author, info.posts);
+                    if (!info || info.incomplete) failed++;
+                    status.textContent = `已读取 ${completed - failed}/${authors.length} 位作者 · ${records.size} 个帖子`;
+                }, force);
+                status.textContent = (records.size ? `今日更新 ${records.size} 个帖子`
+                    : failed === authors.length ? '暂时无法读取今日更新'
+                    : failed ? '已读取的作者今日暂无新帖' : '关注作者今日暂无新帖') +
+                    (failed ? ` · ${failed} 位作者的更新未完整加载，可刷新重试` : '');
+            } finally {
+                refresh.disabled = false;
+            }
+        }
+        void load();
+    }
+
     let scannedCount = 0, duplicatesCount = 0, sourceTotal = null;
     function updateSourceTotal(doc) {
         const text = doc.querySelector('.sttl')?.textContent ||
@@ -15298,6 +15429,12 @@ async function main() {
             if (!error?.keepTarget && !popup.querySelector('a')) popup.append(el('a', { href: fallback.href, target: '_blank', rel: 'noopener' }, '打开站内搜索页'));
         } finally { trigger.disabled = false; }
     }
+    if (location.pathname === '/forum.php' && new URLSearchParams(location.search).get(FOLLOWED_AUTHOR_POSTS_PARAM) === '1' &&
+        (forumHostPattern.test(location.hostname) || /色花堂|98堂/.test(document.title))) {
+        showFollowedAuthorPostsPage();
+        return true;
+    }
+
     let selectionSearchTimer;
     function showSelectedTextSearch(point) {
         if (!settings.selectSearch) return;
@@ -15393,6 +15530,7 @@ async function main() {
     };
     } catch (error) { reportStartupFailure(error); }
 })();
+    if (showingFollowedAuthorPosts) return;
     // #endregion
     // #region 115 离线推送（内嵌：98堂-115离线助手 v3.0.0）
     // 来源：98堂-115离线助手 v3.0.0（作者 Mr-jello，Apache-2.0 许可）。完整内嵌，界面已统一为主脚本橙黄风格。
