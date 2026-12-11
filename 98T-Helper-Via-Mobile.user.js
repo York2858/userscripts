@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.101
+// @version      1.2.7.102
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.101";
+    const scriptVer = "v1.2.7.102";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -13942,6 +13942,18 @@ const showingFollowedAuthorPosts = (() => {
         return pending;
     }
 
+    function matchesPreviewThread(base, url) {
+        const actual = new URL(base, url);
+        const requested = new URL(url);
+        const tid = getPostPageTid(actual);
+        return actual.origin === requested.origin && Boolean(tid) && tid === getPreviewThreadId(requested);
+    }
+
+    function readPreviewPostTime(doc) {
+        const firstPost = getPostContainers(doc)[0];
+        return firstPost ? readAuthorPostTime(firstPost, false) : '';
+    }
+
     const previewCache = new Map();
     const previewQueue = [];
     let runningPreviews = 0;
@@ -13955,10 +13967,11 @@ const showingFollowedAuthorPosts = (() => {
     function loadSearchThreadPreview(url, { isNeeded = () => true, priority = false, forceReload = false, needTime = false } = {}) {
         const topic = getPreviewTopicKey(url);
         const saved = getCachedThreadPreview(topic);
-        if (!forceReload && !needsThreadPreviewRefresh(saved, 5) && (!needTime || typeof saved.time === 'string')) {
+        const missingTime = needTime && !saved?.time && !saved?.timeCheckedOnDesktop;
+        if (!forceReload && !needsThreadPreviewRefresh(saved, 5) && !missingTime) {
             return Promise.resolve(saved);
         }
-        if ((forceReload || saved?.failed?.length) && previewCache.get(url)?.settled) previewCache.delete(url);
+        if ((forceReload || saved?.failed?.length || missingTime) && previewCache.get(url)?.settled) previewCache.delete(url);
         if (previewCache.has(url)) {
             const cached = previewCache.get(url);
             if (!cached.settled) {
@@ -13976,15 +13989,27 @@ const showingFollowedAuthorPosts = (() => {
                     const error = new Error('预览已取消'); error.code = 'S98_PREVIEW_CANCELLED'; throw error;
                 }
                 const { doc, base } = await readThreadPage(url);
-                const actual = new URL(base, url);
-                if (actual.origin !== new URL(url).origin || !getPostPageTid(actual) ||
-                    getPostPageTid(actual) !== getPreviewThreadId(new URL(url))) {
+                if (!matchesPreviewThread(base, url)) {
                     throw new Error('原站未返回帖子正文，可打开原帖查看');
                 }
                 const entry = getThreadPreviewResult(doc, base);
                 if (!entry) throw new Error('原站未返回可预览的帖子正文，可打开原帖查看');
-                const firstPost = getPostContainers(doc)[0];
-                entry.time = firstPost ? readAuthorPostTime(firstPost, false) : '';
+                entry.time = readPreviewPostTime(doc);
+                const desktop = new URL(url);
+                if (!entry.time && desktop.searchParams.get('mobile') === 'no') {
+                    entry.timeCheckedOnDesktop = Boolean(getPostContainers(doc).length);
+                } else if (needTime && !entry.time) {
+                    desktop.searchParams.set('mobile', 'no');
+                    try {
+                        const response = await readThreadPage(desktop.href);
+                        if (matchesPreviewThread(response.base, desktop.href)) {
+                            entry.time = readPreviewPostTime(response.doc);
+                            entry.timeCheckedOnDesktop = Boolean(getPostContainers(response.doc).length);
+                        }
+                    } catch (error) {
+                        debugLog('读取网页版主帖发布时间失败', error);
+                    }
+                }
                 storeThreadPreview(topic, retryThreadPreviewResult(entry, saved));
                 return entry;
             } };
