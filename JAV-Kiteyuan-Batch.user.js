@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.3.0
+// @version      1.3.1
 // @updateURL    https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @description  从 JavTrailers 和 SupJav 传入单个或多个番号到 Reex，也可批量查询纸鸢并复制磁力或打开手机云下载。
@@ -332,6 +332,22 @@
         }
     }
 
+    function fitSupjavCovers(previous, additions) {
+        function cover(card) {
+            for (const image of card.querySelectorAll('img')) {
+                const anchor = image.closest('a[href]');
+                if (anchor && isDetailPath(urlPath(anchor))) return image;
+            }
+            return card.querySelector('.thumb img,.thumbnail img,img[data-src],img[data-original]');
+        }
+
+        // 追加的卡片没有执行原站的图片加载事件。保留已有的等比样式，只修正会拉伸的封面。
+        const sample = cover(previous);
+        const fit = sample && getComputedStyle(sample).objectFit;
+        const images = additions.map(cover).filter((image) => image && getComputedStyle(image).objectFit === 'fill');
+        for (const image of images) image.style.objectFit = fit === 'cover' ? 'cover' : 'contain';
+    }
+
     function codeFor(anchor, title) {
         if (SOURCE_HOST === 'javtrailers.com') {
             for (const part of anchor.querySelectorAll('span,p,div,strong,small,b,em')) {
@@ -567,6 +583,7 @@
                     // 页脚可能被浏览器选作滚动锚点，避免追加后直接跳过新内容。
                     const top = scrollY + Math.min(0, state.last.getBoundingClientRect().bottom);
                     state.last.after(...additions);
+                    if (!isJav) fitSupjavCovers(state.last, additions);
                     state.last = additions.at(-1);
                     if (scrollY !== top) window.scrollTo({ top, behavior: 'instant' });
                 }
@@ -594,8 +611,9 @@
             eye.hidden = !available;
             toolbar.hidden = !available || !toolbarOpen;
             syncEyePosition();
-            document.body.classList.toggle('jmk-batch-open', toolbarOpen);
-            for (const { toggleBatchControl } of bars.values()) toggleBatchControl(toolbarOpen);
+            const showChecks = toolbarOpen || selected.size > 0;
+            document.body.classList.toggle('jmk-batch-open', showChecks);
+            for (const { toggleBatchControl } of bars.values()) toggleBatchControl(showChecks);
             eye.title = toolbarOpen ? '隐藏批量工具栏' : '显示批量工具栏';
             eye.setAttribute('aria-label', eye.title);
             if (eye.getAttribute('aria-expanded') === String(toolbarOpen)) return;
