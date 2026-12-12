@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.2.0
+// @version      1.3.0
 // @updateURL    https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @description  从 JavTrailers 和 SupJav 传入单个或多个番号到 Reex，也可批量查询纸鸢并复制磁力或打开手机云下载。
@@ -248,6 +248,90 @@
             : /^\/(?:[a-z]{2}\/)?\d{3,}(?:[-_].+)?\.html\/?$/i.test(path);
     }
 
+    const CARD_SELECTOR = 'article,.video,.video-item,.post,.card,.card-body,li';
+    const PAGER_SELECTOR = '.pagination,.pager,.wp-pagenavi,.page-navi,.nav-links,.pages,nav[aria-label*="pagination" i]';
+
+    function nextPage(doc) {
+        const current = new URL(doc.baseURI);
+        const pageNumber = (url) => Number(url.searchParams.get('page') || url.searchParams.get('paged')
+            || url.pathname.match(/\/page\/(\d+)\/?$/)?.[1] || 1);
+        const number = pageNumber(current) + 1;
+        let numbered;
+        for (const anchor of doc.querySelectorAll('a[href],link[rel~="next"][href]')) {
+            const text = anchor.textContent.trim();
+            const label = anchor.getAttribute('aria-label') || anchor.title || text;
+            const explicit = anchor.matches('[rel~="next"],.next,.nextpostslink,.next a')
+                || /^(?:next(?: page)?|下一[页頁]|下页|次へ|›|→|>)$/i.test(label);
+            if (!explicit && text !== String(number)) continue;
+            if (anchor.closest('.jmk-ui,.disabled,[aria-disabled="true"]')) continue;
+            const url = resultUrl(anchor.getAttribute('href'), current);
+            if (!url) continue;
+            const target = new URL(url);
+            target.hash = '';
+            if (target.origin !== location.origin || isDetailPath(target.pathname)
+                || (target.pathname === current.pathname && target.search === current.search)) continue;
+            if (explicit) return target.href;
+            if (pageNumber(target) === number) numbered = target.href;
+        }
+        return numbered;
+    }
+
+    // 取同一列表下的整张卡片，保留网格外层，并合并封面和标题指向的同一详情页。
+    function listCards(doc, sample) {
+        const paths = new Map();
+        for (const anchor of doc.querySelectorAll('a[href]')) {
+            const path = urlPath(anchor);
+            if (!isDetailPath(path) || anchor.closest('.jmk-ui,aside,nav')) continue;
+            for (let node = anchor; node && node !== doc.documentElement; node = node.parentElement) {
+                if (paths.get(node) === '') break;
+                paths.set(node, paths.has(node) && paths.get(node) !== path ? '' : path);
+            }
+        }
+        const groups = new Map();
+        const matches = new Map();
+        let best = new Map();
+        for (const [node, path] of paths) {
+            if (!path) continue;
+            const parent = node.parentElement;
+            if (sample && node.tagName === sample.tagName && parent.tagName === sample.parentElement.tagName
+                && [...sample.classList].every((name) => node.classList.contains(name))) matches.set(path, node);
+            if (paths.get(parent) !== '') continue;
+            if (!groups.has(parent)) groups.set(parent, new Map());
+            const cards = groups.get(parent);
+            cards.set(path, node);
+            if (cards.size >= best.size) best = cards;
+        }
+        // 末页可能只剩一项，优先沿用前一页的卡片结构，避免取到推荐区。
+        if (matches.size && ![...best.keys()].some((path) => matches.has(path))) return matches;
+        if (!best.size && paths.size) {
+            const [anchor, path] = paths.entries().next().value;
+            best.set(path, anchor.closest(CARD_SELECTOR) || anchor);
+        }
+        return best;
+    }
+
+    function preparePage(doc, url) {
+        doc.querySelectorAll('base,script,iframe,object,embed').forEach((node) => node.remove());
+        const base = doc.createElement('base');
+        base.href = url;
+        doc.head.prepend(base);
+        for (const node of doc.body.querySelectorAll('*')) {
+            for (const attr of [...node.attributes]) {
+                if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
+            }
+            if (node.matches('a[href]')) {
+                const href = resultUrl(node.getAttribute('href'), url);
+                if (href) node.href = href;
+                else node.removeAttribute('href');
+            }
+            if (node.matches('img')) {
+                const src = resultUrl(node.dataset.src || node.dataset.original || node.getAttribute('src'), url);
+                if (src) node.src = src;
+                node.loading = 'lazy';
+            }
+        }
+    }
+
     function codeFor(anchor, title) {
         if (SOURCE_HOST === 'javtrailers.com') {
             for (const part of anchor.querySelectorAll('span,p,div,strong,small,b,em')) {
@@ -424,9 +508,86 @@
         for (const action of [forum, batch]) action.setAttribute('role', 'link');
         const count = element('span');
         count.setAttribute('aria-live', 'polite');
-        toolbar.append(count, selectPage, clear, forum, batch, reex);
+        const pageStatus = button('', () => checkBottom(true));
+        pageStatus.setAttribute('aria-live', 'polite');
+        pageStatus.hidden = true;
+        toolbar.append(count, selectPage, clear, forum, batch, reex, pageStatus);
         document.body.append(eye, toolbar);
         const syncEyePosition = bindEyeDrag(eye, toolbar);
+        let paging;
+        let hadSelection = false;
+
+        function checkBottom(retry = false) {
+            if (!selected.size || isDetailPath(location.pathname) || paging?.request) return;
+            const scroller = document.scrollingElement || document.documentElement;
+            if (!retry && scroller.scrollHeight - innerHeight - scrollY > 80) {
+                if (!pageStatus.hidden) pageStatus.hidden = true;
+                return;
+            }
+            if (!retry && !pageStatus.hidden) return;
+            if (!paging || paging.start !== location.href || !paging.last.isConnected) {
+                const next = nextPage(document);
+                if (!next) return;
+                const cards = listCards(document);
+                const last = [...cards.values()].at(-1);
+                if (!last) return;
+                paging = { start: location.href, last, next, seen: new Set(cards.keys()),
+                    visited: new Set([location.href.split('#')[0]]) };
+            }
+            if (paging.next && !paging.visited.has(paging.next)) appendPage(paging);
+        }
+
+        async function appendPage(state) {
+            const controller = new AbortController();
+            state.request = controller;
+            const timeout = setTimeout(() => controller.abort(), 20000);
+            pageStatus.hidden = false;
+            pageStatus.disabled = true;
+            pageStatus.textContent = '正在加载下一页…';
+            try {
+                const response = await fetch(state.next, { signal: controller.signal, mode: 'same-origin' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const html = await response.text();
+                if (controller.signal.aborted || !selected.size) return;
+                pageStatus.hidden = true;
+                if (location.href !== state.start || !state.last.isConnected) return;
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                preparePage(doc, response.url || state.next);
+                const cards = listCards(doc, state.last);
+                if (!cards.size) throw new Error('没有找到下一页的列表');
+                const additions = [];
+                for (const [path, card] of cards) {
+                    if (state.seen.has(path)) continue;
+                    state.seen.add(path);
+                    additions.push(card);
+                }
+                state.visited.add(state.next);
+                state.next = nextPage(doc);
+                if (additions.length) {
+                    // 页脚可能被浏览器选作滚动锚点，避免追加后直接跳过新内容。
+                    const top = scrollY + Math.min(0, state.last.getBoundingClientRect().bottom);
+                    state.last.after(...additions);
+                    state.last = additions.at(-1);
+                    if (scrollY !== top) window.scrollTo({ top, behavior: 'instant' });
+                }
+                const pager = document.querySelector(PAGER_SELECTOR);
+                const updated = doc.querySelector(PAGER_SELECTOR);
+                if (pager && !pager.contains(state.last)) {
+                    if (updated) pager.replaceWith(updated);
+                    else if (!state.next) pager.remove();
+                }
+            } catch (error) {
+                if (state.request === controller) {
+                    console.warn('[纸鸢] 加载下一页失败', error);
+                    pageStatus.hidden = false;
+                    pageStatus.disabled = false;
+                    pageStatus.textContent = '重试加载下一页';
+                }
+            } finally {
+                clearTimeout(timeout);
+                if (state.request === controller) state.request = null;
+            }
+        }
 
         function updateToolbarVisibility() {
             const available = !!(bars.size || selected.size);
@@ -445,6 +606,15 @@
         }
 
         function refreshSelection() {
+            const changedList = paging && (paging.start !== location.href || !paging.last.isConnected);
+            if (paging && (!selected.size || changedList)) {
+                paging.request?.abort();
+                paging.request = null;
+                pageStatus.hidden = true;
+                if (changedList) paging = undefined;
+            }
+            if (selected.size && !hadSelection) checkBottom();
+            hadSelection = !!selected.size;
             count.textContent = `已选 ${selected.size} 个`;
             clear.disabled = !selected.size;
             const codes = [...selected];
@@ -561,7 +731,7 @@
             for (const anchor of document.querySelectorAll('a[href]')) {
                 const path = urlPath(anchor);
                 if (!isDetailPath(path) || anchor.closest('.jmk-ui')) continue;
-                const card = anchor.closest('article,.video,.video-item,.post,.card,.card-body,li');
+                const card = anchor.closest(CARD_SELECTOR);
                 const heading = anchor.closest('h2,h3,h4,.title,.video-title,.entry-title')
                     || anchor.querySelector('h2,h3,h4,.title,.video-title,.entry-title')
                     || card?.querySelector('h2,h3,h4,.video-title,.entry-title');
@@ -593,7 +763,10 @@
             timer = setTimeout(scan, 160);
         }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
         document.addEventListener('click', () => currentMenu?.());
-        if (isJav) window.addEventListener('scroll', () => currentMenu?.(), { passive: true });
+        window.addEventListener('scroll', () => {
+            currentMenu?.();
+            checkBottom();
+        }, { passive: true });
         document.addEventListener('keydown', (event) => { if (event.key === 'Escape') currentMenu?.(); });
         scan();
     }

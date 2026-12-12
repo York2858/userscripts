@@ -13,6 +13,10 @@
 - Gitee：https://gitee.com/lijiaxin2858/userscripts
 - GitHub：https://github.com/York2858/userscripts
 
+## 勾选后自动翻页
+
+纸鸢脚本从 1.3.0 起，在 JavTrailers 或 SupJav 列表页勾选至少一个番号，滑到底部就会在原列表后追加下一页。已选番号会保留，新条目可以继续勾选。取消最后一个勾选或点「清空」会立即停止加载，已展开的内容仍然保留。
+
 ## 用 Reex 搜索
 
 从脚本 1.2.0 起，在 JavTrailers 或 SupJav 勾选后点「Reex 搜索」，也可以从 JavTrailers 单条菜单或纸鸢批量面板打开。原有纸鸢搜索仍可单独使用。
