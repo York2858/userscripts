@@ -13,6 +13,12 @@
 - Gitee：https://gitee.com/lijiaxin2858/userscripts
 - GitHub：https://github.com/York2858/userscripts
 
+## 用 Reex 搜索
+
+从脚本 1.2.0 起，在 JavTrailers 或 SupJav 勾选后点「Reex 搜索」，也可以从 JavTrailers 单条菜单或纸鸢批量面板打开。原有纸鸢搜索仍可单独使用。
+
+需安装支持 `reexlite://search` 的 Android 版 Reex。脚本一次发送去重后的番号，每批最多 100 个。单项预填搜索框，多项进入批量页，在 Reex 选源并开始。Reex 直接请求所选站点，独立于纸鸢的引擎设置，不会自动添加下载任务。
+
 ## 更新流程
 
 1. 修改脚本，并递增 `// @version`（例如 `1.6.0` → `1.6.1`）。

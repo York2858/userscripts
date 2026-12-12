@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.1.14
+// @version      1.2.0
 // @updateURL    https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
-// @description  从 JavTrailers 和 SupJav 搜索番号、批量查询纸鸢并复制磁力或打开手机云下载。
+// @description  从 JavTrailers 和 SupJav 传入单个或多个番号到 Reex，也可批量查询纸鸢并复制磁力或打开手机云下载。
 // @match        https://javtrailers.com/*
 // @match        https://www.javtrailers.com/*
 // @match        https://supjav.com/*
@@ -193,6 +193,38 @@
         const url = new URL('/search', KITE);
         url.searchParams.set('q', code);
         return url;
+    }
+
+    function uniqueCodes(codes) {
+        return [...new Map(codes.map((code) => [codeKey(code), code])).values()];
+    }
+
+    function setSearchAction(action, href) {
+        if (href) action.href = href;
+        else action.removeAttribute('href');
+        action.setAttribute('aria-disabled', String(!href));
+        action.tabIndex = href ? 0 : -1;
+    }
+
+    function reexLink(codes) {
+        const action = link('Reex 搜索', '', false);
+        action.addEventListener('click', (event) => {
+            if (!action.hasAttribute('href')) {
+                event.preventDefault();
+                if (action.dataset.overflow) window.alert('Reex 每批最多 100 个，请分批选择。');
+            }
+        });
+        updateReexLink(action, codes);
+        return action;
+    }
+
+    function updateReexLink(action, codes) {
+        const terms = uniqueCodes(codes);
+        action.dataset.overflow = terms.length > 100 ? '1' : '';
+        action.textContent = action.dataset.overflow ? 'Reex 限 100 个' : 'Reex 搜索';
+        setSearchAction(action, terms.length && !action.dataset.overflow
+            ? 'reexlite://search?' + terms.map((term) => 'q=' + encodeURIComponent(term)).join('&')
+            : '');
     }
 
     function forumSearch(code) {
@@ -388,10 +420,11 @@
         });
         const forum = link('98 堂搜索', FORUM);
         const batch = link('纸鸢搜索', KITE);
+        const reex = reexLink([]);
         for (const action of [forum, batch]) action.setAttribute('role', 'link');
         const count = element('span');
         count.setAttribute('aria-live', 'polite');
-        toolbar.append(count, selectPage, clear, forum, batch);
+        toolbar.append(count, selectPage, clear, forum, batch, reex);
         document.body.append(eye, toolbar);
         const syncEyePosition = bindEyeDrag(eye, toolbar);
 
@@ -419,23 +452,17 @@
             const url = new URL(KITE);
             url.hash = `${BATCH_HASH}${encodeURIComponent(JSON.stringify(codes))}`;
             setSearchAction(batch, codes.length ? url.href : '');
+            updateReexLink(reex, codes);
             updateToolbarVisibility();
             setStore(SELECTION_KEY, codes);
             for (const { code, checkbox } of bars.values()) checkbox.checked = selected.has(code);
-        }
-
-        function setSearchAction(action, href) {
-            if (href) action.href = href;
-            else action.removeAttribute('href');
-            action.setAttribute('aria-disabled', String(!href));
-            action.tabIndex = href ? 0 : -1;
         }
 
         function bindJavSearch(anchor, title, code) {
             const menu = element('span');
             menu.setAttribute('role', 'group');
             menu.setAttribute('aria-label', `${code} 搜索目标`);
-            menu.append(link('98堂', forumSearch(code)), link('纸鸢磁力', kiteSearch(code)));
+            menu.append(link('98堂', forumSearch(code)), link('纸鸢磁力', kiteSearch(code)), reexLink([code]));
             menu.hidden = true;
             const originalCode = [...anchor.querySelectorAll('span,p,div,strong,small,b,em')].reverse()
                 .find((part) => singleCode(part.textContent) === code) || title || anchor;
@@ -816,7 +843,7 @@
             panel.remove();
             history.replaceState(history.state, '', location.pathname + location.search);
         });
-        tools.append(start, stop, all, none, copy, openApp, nativeLink, close);
+        tools.append(start, stop, reexLink(codes), all, none, copy, openApp, nativeLink, close);
         panel.append(element('h2', '纸鸢批量磁力'), status, enginePicker, tools, selection, manual, results);
         document.body.append(panel);
 
@@ -1067,7 +1094,7 @@
 
     if (SOURCE_HOST === 'magnet.kiteyuan.info') {
         const candidates = readList(hashValue(BATCH_HASH));
-        const codes = [...new Map(candidates.map((code) => [codeKey(code), code])).values()];
+        const codes = uniqueCodes(candidates);
         if (codes.length) batchPage(codes);
     } else if (/(^|\.)sehuatang\.org$/.test(SOURCE_HOST)) {
         submitForumSearch();
