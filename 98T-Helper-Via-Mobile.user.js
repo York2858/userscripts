@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.102
+// @version      1.2.7.103
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.102";
+    const scriptVer = "v1.2.7.103";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -15897,6 +15897,45 @@ const showingFollowedAuthorPosts = (() => {
     }
   }
 
+  function attachmentBytes(buffer) {
+    return ArrayBuffer.isView(buffer) ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) :
+      new Uint8Array(buffer);
+  }
+
+  function readAttachmentResponse(buffer, { contentType, disposition, validation, finalUrl, status }) {
+    const validationMessage = "原站要求浏览器验证，请在当前标签页完成验证后重试";
+    if (validation) throw new Error(validationMessage);
+    const bytes = attachmentBytes(buffer);
+    const decoder = new TextDecoder();
+    const prefix = decoder.decode(bytes.subarray(0, 4096)).trimStart();
+    const isHtml = /^<(?:!doctype\s+html\b|html\b|head\b|body\b|\?xml\b)/i.test(prefix) ||
+      (/text\/html|application\/xhtml\+xml/i.test(contentType || "") && !/^attachment\b/i.test(disposition || ""));
+    const html = isHtml ? decoder.decode(bytes.subarray(0, 128 * 1024)) : "";
+    if (/\/cdn-cgi\/challenge-platform\/|cf-chl-/i.test(html)) throw new Error(validationMessage);
+    if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
+    if (!bytes.length) throw new Error("原站返回了空附件");
+    if (isHtml) {
+      let params;
+      try { params = new URL(finalUrl || location.href, location.href).searchParams; } catch { /* 用正文判断。 */ }
+      const mod = params?.get("mod");
+      const action = params?.get("action");
+      if (mod === "logging" && action === "login") throw new Error("原站需要登录后才能下载附件");
+      if (mod === "misc" && /^attach(?:pay|credit)$/.test(action || "")) {
+        throw new Error("原站要求确认附件下载，请使用帖子里的附件链接");
+      }
+      // Discuz can return a normal HTTP 200 page for an unavailable attachment.
+      const notice = html.replace(/<[^>]*>/g, "").replace(/\s+/g, "");
+      if (/附件(?:无法读取|不存在|已过期|已失效)/.test(notice)) {
+        throw new Error("原站提示该附件无法读取或已失效");
+      }
+      if (/指定的主题不存在|主题已被删除|主题正在被审核/.test(notice)) {
+        throw new Error("原站提示该帖子不可访问");
+      }
+      throw new Error("原站返回了网页，请用原附件链接检查访问权限");
+    }
+    return bytes;
+  }
+
   async function downloadAttachmentBuffer(url, timeout = 20000) {
     let parsed;
     try {
@@ -15920,15 +15959,17 @@ const showingFollowedAuthorPosts = (() => {
           cache: "no-store",
           signal: controller ? controller.signal : undefined,
         });
-        if (!response.ok) {
+        const validation = /^challenge$/i.test(response.headers.get("cf-mitigated") || "");
+        if (!response.ok && !validation && response.status !== 403 && response.status !== 503) {
           throw new Error(`HTTP ${response.status}`);
         }
-        const contentType = response.headers.get("content-type") || "";
-        if (/text\/html|application\/xhtml\+xml/i.test(contentType) &&
-            !/attachment/i.test(response.headers.get("content-disposition") || "")) {
-          throw new Error("论坛返回了网页。请用原附件链接检查登录和访问权限");
-        }
-        return await response.arrayBuffer();
+        return readAttachmentResponse(validation ? undefined : await response.arrayBuffer(), {
+          contentType: response.headers.get("content-type"),
+          disposition: response.headers.get("content-disposition"),
+          finalUrl: response.url,
+          status: response.status,
+          validation,
+        });
       } catch (error) {
         if (error.name === "AbortError") throw new Error("附件下载超时");
         if (error instanceof TypeError) throw new Error("附件下载失败，请检查原附件链接是否可以打开");
@@ -15945,13 +15986,27 @@ const showingFollowedAuthorPosts = (() => {
       timeout,
       headers: { Referer: location.href },
     });
-    if (response.status < 200 || response.status >= 300) {
+    const headerLines = String(response.responseHeaders || "").trim().split(/\r?\n[ \t]*\r?\n/).pop().split(/\r?\n/);
+    const header = (name) => headerLines.find((line) => line.toLowerCase().startsWith(name + ":"))
+      ?.slice(name.length + 1).trim();
+    const validation = /^challenge$/i.test(header("cf-mitigated") || "");
+    const failed = response.status < 200 || response.status >= 300;
+    if (!validation && failed && response.status !== 403 && response.status !== 503) {
       throw new Error(`HTTP ${response.status}`);
     }
-    if (!response.response || typeof response.response.byteLength !== "number") {
-      throw new Error("浏览器未返回附件数据");
+    let buffer = response.response;
+    if (!validation && typeof buffer?.arrayBuffer === "function") buffer = await buffer.arrayBuffer();
+    if (Object.prototype.toString.call(buffer) !== "[object ArrayBuffer]" && !ArrayBuffer.isView(buffer)) {
+      if (!validation && !failed) throw new Error("浏览器未返回附件数据");
+      buffer = undefined;
     }
-    return response.response;
+    return readAttachmentResponse(buffer, {
+      contentType: header("content-type"),
+      disposition: header("content-disposition"),
+      finalUrl: response.finalUrl || parsed.href,
+      status: response.status,
+      validation,
+    });
   }
 
   function notify(message) {
@@ -18259,13 +18314,38 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   function decode115TextLinks(buffer) {
+    const bytes = attachmentBytes(buffer);
+    const extract = (text) => uniqueArray(matchLinks(text).map(normalizeDownloadLink).filter(isValidDownloadLink));
+    let utf16;
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) utf16 = "utf-16le";
+    else if (bytes[0] === 0xfe && bytes[1] === 0xff) utf16 = "utf-16be";
+    else {
+      // Some TXT files have no BOM. ASCII URL characters leave zero
+      // bytes on one side of the UTF-16 code units.
+      const sample = Math.min(bytes.length, 4096);
+      let zeroEven = 0, zeroOdd = 0;
+      for (let i = 0; i + 1 < sample; i += 2) {
+        if (bytes[i] === 0) zeroEven++;
+        if (bytes[i + 1] === 0) zeroOdd++;
+      }
+      if (zeroOdd >= 4 && zeroOdd > zeroEven * 4 && zeroOdd > sample / 8) utf16 = "utf-16le";
+      if (zeroEven >= 4 && zeroEven > zeroOdd * 4 && zeroEven > sample / 8) utf16 = "utf-16be";
+    }
+    if (utf16) return extract(new TextDecoder(utf16).decode(bytes));
     let text;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
-      text = new TextDecoder("gbk").decode(buffer);
+      text = new TextDecoder("gb18030").decode(bytes);
     }
-    return uniqueArray(matchLinks(text).map(normalizeDownloadLink).filter(isValidDownloadLink));
+    const links = extract(text);
+    if (!links.length && bytes.length >= 16 && bytes.includes(0)) {
+      for (const encoding of ["utf-16le", "utf-16be"]) {
+        const candidate = extract(new TextDecoder(encoding).decode(bytes));
+        if (candidate.length) return candidate;
+      }
+    }
+    return links;
   }
 
   function show115AttachmentFallback(btn, extension, error, onFile) {
