@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.103
+// @version      1.2.7.104
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.103";
+    const scriptVer = "v1.2.7.104";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -15936,7 +15936,7 @@ const showingFollowedAuthorPosts = (() => {
     return bytes;
   }
 
-  async function downloadAttachmentBuffer(url, timeout = 20000) {
+  async function downloadAttachmentBuffer(url, timeout = 20000, { textAttachment = false } = {}) {
     let parsed;
     try {
       parsed = new URL(String(url), location.href);
@@ -15945,7 +15945,8 @@ const showingFollowedAuthorPosts = (() => {
     }
     if (!/^https?:$/.test(parsed.protocol)) throw new Error("附件地址无效");
 
-    if (parsed.origin === location.origin) {
+    const sameOrigin = parsed.origin === location.origin;
+    if (sameOrigin) {
       const controller =
         typeof AbortController === "function" ? new AbortController() : null;
       const timer = controller
@@ -15971,21 +15972,31 @@ const showingFollowedAuthorPosts = (() => {
           validation,
         });
       } catch (error) {
-        if (error.name === "AbortError") throw new Error("附件下载超时");
-        if (error instanceof TypeError) throw new Error("附件下载失败，请检查原附件链接是否可以打开");
-        throw error;
+        if (error?.name === "AbortError") throw new Error("附件下载超时");
+        if (!(error instanceof TypeError) && error?.name !== "TypeError") throw error;
+        if (!textAttachment || typeof GM_xmlhttpRequest !== "function") {
+          throw new Error("附件下载失败，请检查原附件链接是否可以打开");
+        }
+        // A download can redirect to a file host even when the attachment link is same-origin.
+        // Try the original URL through the userscript manager when fetch cannot read it.
       } finally {
         if (timer) clearTimeout(timer);
       }
     }
 
-    const response = await rawGmRequest({
-      method: "GET",
-      url: parsed.href,
-      responseType: "arraybuffer",
-      timeout,
-      headers: { Referer: location.href },
-    });
+    let response;
+    try {
+      response = await rawGmRequest({
+        method: "GET",
+        url: parsed.href,
+        responseType: "arraybuffer",
+        timeout,
+        headers: { Referer: location.href },
+      });
+    } catch (error) {
+      if (!sameOrigin || error?.message === "请求超时") throw error;
+      throw new Error("附件下载失败，请检查原附件链接是否可以打开");
+    }
     const headerLines = String(response.responseHeaders || "").trim().split(/\r?\n[ \t]*\r?\n/).pop().split(/\r?\n/);
     const header = (name) => headerLines.find((line) => line.toLowerCase().startsWith(name + ":"))
       ?.slice(name.length + 1).trim();
@@ -15997,8 +16008,15 @@ const showingFollowedAuthorPosts = (() => {
     let buffer = response.response;
     if (!validation && typeof buffer?.arrayBuffer === "function") buffer = await buffer.arrayBuffer();
     if (Object.prototype.toString.call(buffer) !== "[object ArrayBuffer]" && !ArrayBuffer.isView(buffer)) {
-      if (!validation && !failed) throw new Error("浏览器未返回附件数据");
       buffer = undefined;
+      if (!validation && textAttachment) {
+        let text = typeof response.response === "string" ? response.response : "";
+        if (!text) {
+          try { text = response.responseText; } catch { /* Some managers expose only binary response. */ }
+        }
+        if (typeof text === "string" && text) buffer = new TextEncoder().encode(text);
+      }
+      if (!buffer && !validation && !failed) throw new Error("浏览器未返回附件数据");
     }
     return readAttachmentResponse(buffer, {
       contentType: header("content-type"),
@@ -18402,15 +18420,23 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       });
   }
 
+  function read115TxtAttachment(buffer) {
+    const bytes = attachmentBytes(buffer);
+    if (!bytes.some((value) => value !== 0)) {
+      throw new Error("TXT 文件为空或仅有下载占位数据，请重新下载原附件");
+    }
+    return decode115TextLinks(bytes);
+  }
+
   async function fetchTxtAndShowPanel(href, btn, fileName) {
     try {
-      const buffer = await downloadAttachmentBuffer(href);
-      showTxtLinkPanel(decode115TextLinks(buffer), fileName, btn);
+      const buffer = await downloadAttachmentBuffer(href, 20000, { textAttachment: true });
+      showTxtLinkPanel(read115TxtAttachment(buffer), fileName, btn);
     } catch (error) {
       btn.textContent = "加载失败";
       show115AttachmentFallback(btn, ".txt", error, (file) =>
         run115Attachment(btn, "加载中…", async () => {
-          showTxtLinkPanel(decode115TextLinks(await file.arrayBuffer()), file.name, btn);
+          showTxtLinkPanel(read115TxtAttachment(await file.arrayBuffer()), file.name, btn);
         }));
     }
   }
