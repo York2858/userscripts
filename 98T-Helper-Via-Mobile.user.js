@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.104
+// @version      1.2.7.105
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -41,7 +41,7 @@
     "use strict";
 
     // #region 全局变量
-    const scriptVer = "v1.2.7.104";
+    const scriptVer = "v1.2.7.105";
     let activeTooltips = 0;
     let toastQueue = [];
     let isToastShowing = false;
@@ -109,6 +109,9 @@
 
     const baseURL = `https://${window.location.host}`;
     const forumHostPattern = /(?:^|\.)(?:sehuatang\.(?:net|org)|30fjp\.com|dmn12\.vip|jq2t4\.com|kpqq4\.com|md5cr\.com|xo6c5\.com)$/i;
+    const is115Host = host => /(?:^|\.)115\.com$/i.test(String(host || ""));
+    const isForumSitePage = () => !is115Host(location.hostname) &&
+        (forumHostPattern.test(location.hostname) || /色花堂|98堂/.test(document.title));
     // #endregion
 
     // #region Toast 通知系统
@@ -119,6 +122,8 @@
 
     function processToastQueue() {
         if (isToastShowing || toastQueue.length === 0) return;
+        if (!document.body) { toastQueue.length = 0; return; }
+        if (!document.getElementById("bgsh-main-styles")) addStyles();
         isToastShowing = true;
         const { message, type, duration } = toastQueue.shift();
 
@@ -263,13 +268,22 @@
                 --bgsh-text-dark: #f0e0c0;
                 --bgsh-border-light: rgba(255, 200, 150, 0.3);
                 --bgsh-border-dark: rgba(255, 200, 150, 0.1);
+                --bgsh-accent-text: #8a5419;
+                --bgsh-accent-text-strong: #7a4615;
+                --bgsh-accent-text-muted: #9a6a35;
                 --bgsh-backdrop: blur(24px);
+            }
+            [data-bgsh-theme="dark"] {
+                --bgsh-accent-text: #f0d0a0;
+                --bgsh-accent-text-strong: #f0e0c0;
+                --bgsh-accent-text-muted: #d8b888;
             }
 
             /* ----- Toast 通知 ----- */
             .bgsh-toast {
                 position: fixed;
                 top: 24px;
+                top: max(24px, env(safe-area-inset-top));
                 left: 50%;
                 transform: translateX(-50%) translateY(-120px);
                 background: var(--bgsh-bg-light);
@@ -278,7 +292,7 @@
                 border-radius: var(--bgsh-radius);
                 padding: 14px 28px;
                 box-shadow: var(--bgsh-shadow);
-                z-index: 100000;
+                z-index: 2147483647;
                 display: flex;
                 align-items: center;
                 gap: 12px;
@@ -468,6 +482,7 @@
                 z-index: 1000;
                 transform: translateY(-50%);
                 max-height: 80vh;
+                max-height: 80dvh;
                 overflow-y: auto;
                 padding: 4px 0;
             }
@@ -581,6 +596,7 @@
                 width: 820px;
                 max-width: 94vw;
                 max-height: 88vh;
+                max-height: 88dvh;
                 box-shadow: 0 32px 80px rgba(0,0,0,0.25);
                 overflow: hidden;
                 display: flex;
@@ -812,6 +828,9 @@
             .bgsh-setting-item input[type="number"],
             .bgsh-setting-item select,
             .bgsh-setting-item textarea {
+                box-sizing: border-box;
+                max-width: 100%;
+                min-width: 0;
                 padding: 8px 14px;
                 border: 2px solid rgba(0,0,0,0.06);
                 border-radius: var(--bgsh-radius-sm);
@@ -842,12 +861,22 @@
                 box-shadow: 0 0 0 4px rgba(247,151,30,0.1);
                 background: rgba(255,255,255,0.8);
             }
+            [data-bgsh-theme="dark"] .bgsh-setting-item input:focus,
+            [data-bgsh-theme="dark"] .bgsh-setting-item select:focus,
+            [data-bgsh-theme="dark"] .bgsh-setting-item textarea:focus {
+                background: rgba(255,255,255,0.1);
+                color: var(--bgsh-text-dark);
+            }
+            [data-bgsh-theme="dark"] .bgsh-setting-item select option {
+                background: #281e14;
+                color: var(--bgsh-text-dark);
+            }
             .bgsh-hint {
                 font-size: 11px;
-                color: #aaa;
+                color: #7a6d5e;
                 margin-top: 2px;
             }
-            [data-bgsh-theme="dark"] .bgsh-hint { color: #666; }
+            [data-bgsh-theme="dark"] .bgsh-hint { color: #b2a38f; }
             .bgsh-switch-grid {
                 display: grid;
                 grid-template-columns: 1fr 1fr;
@@ -965,7 +994,7 @@
                 height: 100%;
                 background: rgba(0,0,0,0.85);
                 backdrop-filter: blur(20px);
-                z-index: 99998;
+                z-index: 2147483610;
                 display: flex;
                 align-items: center;
                 justify-content: center;
@@ -975,6 +1004,7 @@
             .bgsh-image-overlay img {
                 max-width: 92vw;
                 max-height: 92vh;
+                max-height: 92dvh;
                 border-radius: 12px;
                 box-shadow: 0 32px 80px rgba(0,0,0,0.5);
                 animation: bgshZoomIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -990,6 +1020,9 @@
                 position: fixed;
                 left: 50%;
                 bottom: 24px;
+                bottom: max(24px, env(safe-area-inset-bottom));
+                max-width: calc(100vw - 24px);
+                box-sizing: border-box;
                 transform: translateX(-50%);
                 z-index: 2;
                 display: flex;
@@ -1274,7 +1307,7 @@
                 border-bottom: 1px dashed rgba(0,0,0,0.06);
             }
             [data-bgsh-theme="dark"] .bgsh-board-filter-section-title {
-                color: #666;
+                color: #b2a38f;
                 border-color: var(--bgsh-border-dark);
             }
             .bgsh-board-filter-groups {
@@ -1307,6 +1340,9 @@
                 border-color: var(--bgsh-primary);
                 color: var(--bgsh-text-light);
                 transform: translateY(-1px);
+            }
+            [data-bgsh-theme="dark"] .bgsh-board-filter-btn:hover:not(.active) {
+                color: var(--bgsh-text-dark);
             }
             .bgsh-board-filter-btn.active {
                 background: var(--bgsh-primary-gradient);
@@ -1361,7 +1397,7 @@
                 color: #aaa;
                 padding: 4px 0 0 4px;
             }
-            [data-bgsh-theme="dark"] .bgsh-board-filter-count { color: #666; }
+            [data-bgsh-theme="dark"] .bgsh-board-filter-count { color: #b2a38f; }
 
             .bgsh-type-pill {
                 display: inline-block;
@@ -1586,7 +1622,7 @@
 
             /* ----- 响应式优化 ----- */
             @media (max-width: 640px) {
-                .bgsh-dialog { max-width: 98vw; max-height: 95vh; }
+                .bgsh-dialog { max-width: 98vw; max-height: 95vh; max-height: 95dvh; }
                 .bgsh-dialog-body { padding: 16px; }
                 #bgshFavoriteApp {
                     position: relative;
@@ -1608,6 +1644,7 @@
                     flex: 0 0 auto;
                     align-items: center;
                     width: 100%;
+                    box-sizing: border-box;
                     padding: 6px 10px;
                     border-right: none;
                     border-bottom: 1px solid rgba(0,0,0,0.06);
@@ -1777,7 +1814,7 @@
                 }
             }
 `;
-        document.head.appendChild(style);
+        (document.head || document.documentElement).appendChild(style);
     }
 
     function applyVisitedThreadColor(settings) {
@@ -1813,6 +1850,7 @@
 
     const createButton = (id, text, clickFunction, className = "bgsh-customBtn") => {
         const button = document.createElement("button");
+        button.type = "button";
         button.id = id;
         button.innerText = text;
         button.className = className;
@@ -2042,6 +2080,69 @@
     function clearElement(element) {
         if (!element) return;
         while (element.firstChild) element.removeChild(element.firstChild);
+    }
+
+    const BGSH_OVERLAY_SELECTOR = ".bgsh-dialog-overlay, .bgsh-image-overlay, .s98-overlay, .s98-popup, #tm115_cookie_mask, #tm115_zip_pwd_overlay, .updateDialog > div, #organizeModal";
+    function isTopmostOverlay(target) {
+        if (!target || !target.isConnected) return false;
+        let top = null;
+        let topZ = -Infinity;
+        for (const node of document.querySelectorAll(BGSH_OVERLAY_SELECTOR)) {
+            if (!node.isConnected) continue;
+            const style = typeof getComputedStyle === "function" ? getComputedStyle(node) : node.style;
+            if (style && style.display === "none") continue;
+            const rawZ = style ? style.zIndex : "";
+            const z = rawZ !== "" && Number.isFinite(Number(rawZ)) ? Number(rawZ) : 0;
+            if (z >= topZ) {
+                topZ = z;
+                top = node;
+            }
+        }
+        return top === target;
+    }
+
+    function bindBackdropClose(overlay, onClose, isBackdrop) {
+        const match = typeof isBackdrop === "function" ? isBackdrop : (target => target === overlay);
+        let startedInside = false;
+        let suppressedEvent = null;
+        const onPress = event => {
+            startedInside = !match(event.target);
+            suppressedEvent = null;
+        };
+        const onReset = () => {
+            startedInside = false;
+            suppressedEvent = null;
+        };
+        overlay.addEventListener("pointerdown", onPress, true);
+        overlay.addEventListener("mousedown", onPress, true);
+        overlay.addEventListener("pointercancel", onReset, true);
+        overlay.addEventListener("click", event => {
+            if (startedInside) suppressedEvent = event;
+            startedInside = false;
+        }, true);
+        overlay.addEventListener("click", event => {
+            const ignore = suppressedEvent === event;
+            suppressedEvent = null;
+            if (!ignore && match(event.target)) onClose();
+        });
+    }
+
+    function bindOverlayEscape(overlay, onClose, canClose) {
+        const onKeydown = event => {
+            if (!overlay.isConnected) {
+                document.removeEventListener("keydown", onKeydown);
+                return;
+            }
+            if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+            if (!isTopmostOverlay(overlay)) return;
+            if (typeof canClose === "function" && !canClose()) return;
+            event.preventDefault();
+            onClose();
+        };
+        document.addEventListener("keydown", onKeydown);
+        return function() {
+            document.removeEventListener("keydown", onKeydown);
+        };
     }
 
     async function fetchWithTimeout(input, options, timeout) {
@@ -2544,6 +2645,11 @@
 
     function setupHeatLevelBadges(settings) {
         if (!(settings && settings.showHeatLevelBadge)) {
+            if (heatBadgeObserver) {
+                heatBadgeObserver.disconnect();
+                heatBadgeObserver = null;
+            }
+            clearTimeout(heatBadgeTimer);
             removeHeatLevelBadges();
             return;
         }
@@ -2814,7 +2920,6 @@
         var overlay = createElement("div", { className: "bgsh-dialog-overlay" });
         var dialog = createElement("div", { className: "bgsh-dialog" });
         dialog.style.width = "360px";
-        dialog.style.maxHeight = "none";
         var header = createElement("div", { className: "bgsh-dialog-header" });
         var heading = createElement("div", { className: "bgsh-dialog-title", text: title });
         var closeButton = createElement("button", { className: "bgsh-dialog-close", text: "×", id: "bgshFavModalClose" });
@@ -2849,12 +2954,18 @@
         if (!favKeys) { showToast("无法识别当前用户", "error"); return; }
         var old = qs("#bgshFavoriteModal");
         if (old?._elements.confirmButton.disabled) return;
-        if (old) old.remove();
+        if (old) {
+            if (typeof old.bgshCloseDialog === "function") old.bgshCloseDialog();
+            else old.remove();
+        }
         var overlay = createFavoriteModal(customTitle ? "🌟 收藏至目录" : undefined);
         overlay.id = "bgshFavoriteModal";
         document.body.appendChild(overlay);
         var _e = overlay._elements;
-        var close = function() { if (!_e.confirmButton.disabled) overlay.remove(); };
+        var cleanupEscape = function() {};
+        var forceClose = function() { cleanupEscape(); overlay.remove(); };
+        var close = function() { if (!_e.confirmButton.disabled) forceClose(); };
+        overlay.bgshCloseDialog = forceClose;
         var confirm = async function() {
             if (_e.confirmButton.disabled) return;
             const newFolder = _e.input.value.trim();
@@ -2863,7 +2974,7 @@
             _e.confirmButton.textContent = "请求中...";
             try {
                 if (await requestFavorite(requestURL, tid, folder, customTitle || "")) {
-                    overlay.remove();
+                    forceClose();
                     if (typeof onSuccess === "function") onSuccess();
                 }
             } finally {
@@ -2874,10 +2985,10 @@
         addSafeEventListener(_e.closeButton, "click", close);
         addSafeEventListener(_e.cancelButton, "click", close);
         addSafeEventListener(_e.confirmButton, "click", confirm);
-        addSafeEventListener(overlay, "click", function(event) { if (event.target === overlay) close(); });
+        bindBackdropClose(overlay, close);
+        cleanupEscape = bindOverlayEscape(overlay, close, function() { return !_e.confirmButton.disabled; });
         addSafeEventListener(_e.input, "keydown", function(event) {
-            if (event.key === "Enter") { event.preventDefault(); confirm(); }
-            if (event.key === "Escape") { close(); }
+            if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); confirm(); }
         });
         _e.input.focus();
     }
@@ -4111,7 +4222,7 @@
                 var text = modeVal === "title" ? title : modeVal === "author" ? author : title + " " + author;
                 var match = true;
                 for (var t = 0; t < terms.length; t++) {
-                    if (terms[t].startsWith("-")) { if (text.includes(terms[t].slice(1))) { match = false; break; } }
+                    if (terms[t].startsWith("-")) { var excluded = terms[t].slice(1); if (excluded && text.includes(excluded)) { match = false; break; } }
                     else { if (!text.includes(terms[t])) { match = false; break; } }
                 }
                 if (!match) continue;
@@ -4268,19 +4379,34 @@
                     favCache[favid].folder = folderSelect.value;
                     saveFavoriteData();
                     showToast("移动成功", "success");
-                    renderFavoriteTree(ui, function() { renderFavoriteList(ui); });
-                    if (currentFolder !== "ALL" && favCache[favid].folder !== currentFolder) item.remove();
+                    if (typeof ui.refreshTree === "function") ui.refreshTree();
+                    else renderFavoriteTree(ui, function() { renderFavoriteList(ui); });
+                    if (currentFolder !== "ALL" && favCache[favid].folder !== currentFolder) {
+                        item.remove();
+                        if (!ui.list.querySelector(".bgsh-favorite-item") && typeof ui.refreshList === "function") ui.refreshList();
+                    }
                 });
                 addSafeEventListener(deleteButton, "click", async function() {
+                    if (deleteButton.disabled) return;
                     deleteButton.disabled = true;
                     deleteButton.textContent = "删除中...";
-                    if (await executeDeleteRequest(favid)) {
-                        if (String(activeFavoriteExportFavid) === String(favid)) activeFavoriteExportFavid = "";
-                        ui.exportSelection.delete(favid);
-                        updateFavoriteExportButton(ui);
-                        delete favCache[favid]; saveFavoriteData(); item.remove(); showToast("移除成功", "success");
+                    let deleted = false;
+                    try {
+                        deleted = await executeDeleteRequest(favid);
+                        if (deleted) {
+                            if (String(activeFavoriteExportFavid) === String(favid)) activeFavoriteExportFavid = "";
+                            ui.exportSelection.delete(favid);
+                            updateFavoriteExportButton(ui);
+                            delete favCache[favid]; saveFavoriteData(); item.remove();
+                            if (typeof ui.refreshTree === "function") ui.refreshTree();
+                            if (!ui.list.querySelector(".bgsh-favorite-item") && typeof ui.refreshList === "function") ui.refreshList();
+                            showToast("移除成功", "success");
+                        } else {
+                            showToast("移除失败", "error");
+                        }
+                    } finally {
+                        if (!deleted) { deleteButton.disabled = false; deleteButton.textContent = "❌ 移除"; }
                     }
-                    else { deleteButton.disabled = false; deleteButton.textContent = "❌ 移除"; showToast("移除失败", "error"); }
                 });
                 if (isAutoPreview && !preview.dataset.loaded) previewJobs.set(item, { data, preview });
                 ui.list.appendChild(item);
@@ -4316,18 +4442,20 @@
         dialog.style.width = "360px";
         var header = createElement("div", { className: "bgsh-dialog-header" });
         var title = createElement("div", { className: "bgsh-dialog-title", text: "✏️ 重命名目录" });
-        var close = createElement("button", { className: "bgsh-dialog-close", text: "×" });
-        addSafeEventListener(close, "click", function() { overlay.remove(); });
+        var cleanupEscape = function() {};
+        var closeModal = function() { cleanupEscape(); overlay.remove(); };
+        var close = createElement("button", { className: "bgsh-dialog-close", text: "×", attrs: { type: "button" } });
+        addSafeEventListener(close, "click", closeModal);
         header.append(title, close);
         var body = createElement("div", { className: "bgsh-dialog-body" });
         var input = createElement("input", { attrs: { type: "text", value: formatFolderName(oldFolder) } });
         Object.assign(input.style, { boxSizing: "border-box", width: "100%", padding: "8px", border: "1px solid #ccc", borderRadius: "8px" });
         body.appendChild(input);
         var footer = createElement("div", { className: "bgsh-dialog-footer" });
-        var cancel = createElement("button", { className: "bgsh-customBtn", text: "取消" });
+        var cancel = createElement("button", { className: "bgsh-customBtn", text: "取消", attrs: { type: "button" } });
         cancel.style.width = "auto";
-        addSafeEventListener(cancel, "click", function() { overlay.remove(); });
-        var confirm = createElement("button", { className: "bgsh-customBtn", text: "确定" });
+        addSafeEventListener(cancel, "click", closeModal);
+        var confirm = createElement("button", { className: "bgsh-customBtn", text: "确定", attrs: { type: "button" } });
         confirm.style.width = "auto";
         addSafeEventListener(confirm, "click", function() {
             var name = normalizeFolderName(input.value);
@@ -4342,11 +4470,16 @@
             if (currentFolder === oldFolder) currentFolder = name;
             if (lastFolder === oldFolder) { lastFolder = name; GM_setValue(favKeys.lastFolder, lastFolder); }
             saveFavoriteData();
-            overlay.remove();
+            closeModal();
             showToast("重命名成功", "success");
             renderTree();
             renderList2();
         });
+        addSafeEventListener(input, "keydown", function(event) {
+            if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); confirm.click(); }
+        });
+        bindBackdropClose(overlay, closeModal);
+        cleanupEscape = bindOverlayEscape(overlay, closeModal);
         footer.append(cancel, confirm);
         dialog.append(header, body, footer);
         overlay.appendChild(dialog);
@@ -4361,14 +4494,18 @@
         dialog2.style.width = "420px";
         var header2 = createElement("div", { className: "bgsh-dialog-header" });
         var title2 = createElement("div", { className: "bgsh-dialog-title", text: "🗑️ 删除目录：" + formatFolderName(folder2) });
-        var close2 = createElement("button", { className: "bgsh-dialog-close", text: "×" });
-        addSafeEventListener(close2, "click", function() { overlay2.remove(); });
+        var cleanupEscape2 = function() {};
+        var isDeleting = false;
+        var closeModal2 = function() { if (!isDeleting) { cleanupEscape2(); overlay2.remove(); } };
+        var close2 = createElement("button", { className: "bgsh-dialog-close", text: "×", attrs: { type: "button" } });
+        addSafeEventListener(close2, "click", closeModal2);
         header2.append(title2, close2);
         var body2 = createElement("div", { className: "bgsh-dialog-body" });
         body2.appendChild(createElement("p", { text: "请选择该目录下收藏的处理方式：" }));
-        var moveButton = createElement("button", { className: "bgsh-customBtn", text: "📦 删除目录，帖子退回未分类" });
+        var moveButton = createElement("button", { className: "bgsh-customBtn", text: "📦 删除目录，帖子退回未分类", attrs: { type: "button" } });
         moveButton.style.background = "linear-gradient(135deg,#eeeeee,#dddddd)"; moveButton.style.color = "#555";
         addSafeEventListener(moveButton, "click", function() {
+            if (isDeleting) return;
             folders = folders.filter(function(item) { return item !== folder2; });
             for (var k2 in favCache) {
                 if (!favCache.hasOwnProperty(k2)) continue;
@@ -4377,39 +4514,55 @@
             if (currentFolder === folder2) currentFolder = "ALL";
             if (lastFolder === folder2) { lastFolder = "/"; GM_setValue(favKeys.lastFolder, "/"); }
             saveFavoriteData();
-            overlay2.remove();
+            closeModal2();
             showToast("目录已删除", "success");
             renderTree();
             renderList2();
         });
-        var deleteAllButton = createElement("button", { className: "bgsh-customBtn", text: "❌ 删除目录并取消其中所有收藏" });
+        var deleteAllButton = createElement("button", { className: "bgsh-customBtn", text: "❌ 删除目录并取消其中所有收藏", attrs: { type: "button" } });
         deleteAllButton.style.background = "linear-gradient(135deg,#ff6b6b,#ee5a24)"; deleteAllButton.style.color = "#fff";
         addSafeEventListener(deleteAllButton, "click", async function() {
+            if (isDeleting) return;
+            isDeleting = true;
             var entries3 = getFavoriteEntries().filter(function(e) { return e[1].folder === folder2; });
-            deleteAllButton.disabled = true;
+            deleteAllButton.disabled = moveButton.disabled = close2.disabled = true;
             deleteAllButton.textContent = "正在取消收藏...";
             var successCount = 0;
-            for (var e2 = 0; e2 < entries3.length; e2++) {
-                if (await executeDeleteRequest(entries3[e2][0])) { delete favCache[entries3[e2][0]]; successCount++; }
-                await new Promise(function(r) { setTimeout(r, 250); });
-            }
-            const failures = entries3.length - successCount;
-            if (!failures) {
-                folders = folders.filter(function(item) { return item !== folder2; });
-                if (currentFolder === folder2) currentFolder = "ALL";
-                if (lastFolder === folder2) {
-                    lastFolder = "/";
-                    GM_setValue(favKeys.lastFolder, "/");
+            try {
+                for (var e2 = 0; e2 < entries3.length; e2++) {
+                    if (await executeDeleteRequest(entries3[e2][0])) { delete favCache[entries3[e2][0]]; successCount++; }
+                    await new Promise(function(r) { setTimeout(r, 250); });
+                }
+                const failures = entries3.length - successCount;
+                if (!failures) {
+                    folders = folders.filter(function(item) { return item !== folder2; });
+                    if (currentFolder === folder2) currentFolder = "ALL";
+                    if (lastFolder === folder2) {
+                        lastFolder = "/";
+                        GM_setValue(favKeys.lastFolder, "/");
+                    }
+                }
+                saveFavoriteData();
+                cleanupEscape2();
+                overlay2.remove();
+                showToast(failures
+                    ? `已取消 ${successCount} 个收藏，${failures} 个失败，已保留目录供重试`
+                    : `已取消 ${successCount} 个收藏并删除目录`, failures ? "warning" : "success");
+                renderTree();
+                renderList2();
+            } finally {
+                isDeleting = false;
+                if (overlay2.isConnected) {
+                    saveFavoriteData();
+                    renderTree();
+                    renderList2();
+                    deleteAllButton.disabled = moveButton.disabled = close2.disabled = false;
+                    deleteAllButton.textContent = "❌ 删除目录并取消其中所有收藏";
                 }
             }
-            saveFavoriteData();
-            overlay2.remove();
-            showToast(failures
-                ? `已取消 ${successCount} 个收藏，${failures} 个失败，已保留目录供重试`
-                : `已取消 ${successCount} 个收藏并删除目录`, failures ? "warning" : "success");
-            renderTree();
-            renderList2();
         });
+        bindBackdropClose(overlay2, closeModal2);
+        cleanupEscape2 = bindOverlayEscape(overlay2, closeModal2, function() { return !isDeleting; });
         body2.append(moveButton, deleteAllButton);
         dialog2.append(header2, body2);
         overlay2.appendChild(dialog2);
@@ -4469,6 +4622,8 @@
             needsPageReset = true;
             renderFavoriteList(ui);
         };
+        ui.refreshTree = renderTree;
+        ui.refreshList = renderList;
         function updateSidebar() {
             const open = !isSidebarCollapsed;
             ui.sidebar.style.display = open ? "flex" : "none";
@@ -4495,7 +4650,7 @@
             renderList();
             showToast("目录创建成功", "success");
         });
-        addSafeEventListener(ui.addInput, "keydown", function(event) { if (event.key === "Enter") ui.addButton.click(); });
+        addSafeEventListener(ui.addInput, "keydown", function(event) { if (event.key === "Enter" && !event.isComposing) ui.addButton.click(); });
         addSafeEventListener(ui.autoPreview, "change", function() {
             isAutoPreview = ui.autoPreview.checked;
             GM_setValue(favKeys.autoPreview, isAutoPreview);
@@ -4672,7 +4827,7 @@
         });
         addSafeEventListener(ui.resetButton, "click", function() {
             if (!window.confirm("确定清空本地收藏数据吗？此操作不会取消服务器收藏。")) return;
-            favCache = {}; folders = ["/"]; currentFolder = "ALL"; lastFolder = "/";
+            favCache = {}; folders = ["/"]; currentFolder = "ALL"; lastFolder = "/"; activeFavoriteExportFavid = "";
             GM_setValue(favKeys.lastFolder, "/");
             saveFavoriteData();
             renderTree(); renderList();
@@ -6279,14 +6434,15 @@
         const title = createElement("h2", {
             id: "bgshPurchaseRecordsTitle", className: "bgsh-dialog-title", text: "购买记录"
         });
+        let cleanupEscape = () => {};
+        const dismiss = () => { cleanupEscape(); overlay.remove(); };
         const close = createElement("button", {
             className: "bgsh-dialog-close", text: "×", attrs: { type: "button", "aria-label": "关闭购买记录" },
-            onClick: () => overlay.remove()
+            onClick: dismiss
         });
         const body = createElement("div", { className: "bgsh-dialog-body", text: "正在读取购买记录…" });
-        overlay.addEventListener("click", event => {
-            if (event.target === overlay) overlay.remove();
-        });
+        bindBackdropClose(overlay, dismiss);
+        cleanupEscape = bindOverlayEscape(overlay, dismiss);
         header.append(title, close);
         dialog.append(header, body);
         overlay.append(dialog);
@@ -6363,9 +6519,11 @@
             const title = createElement("h2", {
                 id: "bgshAttachmentsTitle", className: "bgsh-dialog-title", text: "下载附件"
             });
+            let cleanupEscape = () => {};
+            const dismiss = () => { cleanupEscape(); overlay.remove(); };
             const close = createElement("button", {
                 className: "bgsh-dialog-close", text: "×", attrs: { type: "button", "aria-label": "关闭附件列表" },
-                onClick: () => overlay.remove()
+                onClick: dismiss
             });
             const header = createElement("div", { className: "bgsh-dialog-header" });
             const body = createElement("div", { className: "bgsh-dialog-body" });
@@ -6379,7 +6537,7 @@
                         text: link.textContent.trim() || link.title || "附件 " + (index + 1),
                         attrs: { type: "button" },
                         onClick: () => {
-                            overlay.remove();
+                            dismiss();
                             link.click();
                         }
                     }));
@@ -6391,14 +6549,13 @@
                 body.append(createElement("button", {
                     className: "bgsh-customBtn", text: "查看原帖付费区", attrs: { type: "button" },
                     onClick: () => {
-                        overlay.remove();
+                        dismiss();
                         locked.scrollIntoView({ block: "center" });
                     }
                 }));
             }
-            overlay.addEventListener("click", event => {
-                if (event.target === overlay) overlay.remove();
-            });
+            bindBackdropClose(overlay, dismiss);
+            cleanupEscape = bindOverlayEscape(overlay, dismiss);
             dialog.append(header, body);
             overlay.append(dialog);
             document.body.append(overlay);
@@ -6837,7 +6994,10 @@
 
     function showFollowedAuthorsDialog() {
         var old = document.getElementById("bgshFollowAuthorsDialog");
-        if (old) old.remove();
+        if (old) {
+            if (typeof old.bgshCloseDialog === "function") old.bgshCloseDialog();
+            else old.remove();
+        }
 
         var authors = getFollowedAuthors();
         var groupDefinitions = getFollowAuthorGroupDefinitions();
@@ -6861,11 +7021,11 @@
         postsEntry.append(createElement("span", { text: "查看今日更新 ›" }));
         body.append(postsEntry);
         var actions = createElement("div");
-        Object.assign(actions.style, { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "10px" });
+        Object.assign(actions.style, { display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "10px" });
         var dragHint = createElement("span", { text: "可用作者旁的下拉框切换分组" });
-        Object.assign(dragHint.style, { color: "#9a6a35", fontSize: "12px" });
+        Object.assign(dragHint.style, { color: "var(--bgsh-accent-text-muted, #9a6a35)", fontSize: "12px" });
         var actionButtons = createElement("div");
-        Object.assign(actionButtons.style, { display: "flex", gap: "8px" });
+        Object.assign(actionButtons.style, { display: "flex", flexWrap: "wrap", gap: "8px" });
         var sortButton = createElement("button", { className: "bgsh-customBtn", text: sortByUpdate ? "✓ 已按更新时间" : "⏱️ 按更新时间排序" });
         var clearButton = createElement("button", { className: "bgsh-customBtn", text: "🧹 清空关注" });
         [sortButton, clearButton].forEach(function(button) {
@@ -6935,7 +7095,7 @@
             section.dataset.groupId = group.id;
             Object.assign(section.style, { border: "1px solid rgba(247,151,30,.26)", borderRadius: "11px", background: "rgba(255,248,235,.18)", overflow: "hidden" });
             var groupHeader = createElement("div");
-            Object.assign(groupHeader.style, { display: "flex", alignItems: "stretch", width: "100%", color: "#7a4615", background: "linear-gradient(135deg,rgba(255,106,0,.15),rgba(255,157,0,.08))", fontWeight: "800" });
+            Object.assign(groupHeader.style, { display: "flex", alignItems: "stretch", width: "100%", color: "var(--bgsh-accent-text-strong, #7a4615)", background: "linear-gradient(135deg,rgba(255,106,0,.15),rgba(255,157,0,.08))", fontWeight: "800" });
             var groupToggle = createElement("button", { attrs: { type: "button" } });
             Object.assign(groupToggle.style, { display: "flex", alignItems: "center", justifyContent: "space-between", flex: "1", minWidth: "0", padding: "9px 11px", border: "0", cursor: "pointer", color: "inherit", background: "transparent", fontWeight: "inherit" });
             var groupName = createElement("span", { text: group.icon + " " + group.name });
@@ -7040,7 +7200,7 @@
         }
         createGroupButton.addEventListener("click", createCustomGroupFromInput);
         groupNameInput.addEventListener("keydown", function(event) {
-            if (event.key !== "Enter") return;
+            if (event.key !== "Enter" || event.isComposing) return;
             event.preventDefault();
             createCustomGroupFromInput();
         });
@@ -7120,7 +7280,7 @@
             const authorUID = cachedFollowAuthorUID(author);
             var link = createElement("a", { attrs: { href: authorUID ? getFollowAuthorProfileURL(authorUID) : "#", target: "_blank", rel: "noopener noreferrer" }, title: "查看 " + author + " 的个人资料" });
             link.draggable = false;
-            Object.assign(link.style, { display: "flex", alignItems: "center", justifyContent: "space-between", flex: "1 1 auto", minWidth: "0", gap: "6px", padding: "5px 6px", color: "#8a5419", textDecoration: "none", overflow: "hidden" });
+            Object.assign(link.style, { display: "flex", alignItems: "center", justifyContent: "space-between", flex: "1 1 auto", minWidth: "0", gap: "6px", padding: "5px 6px", color: "var(--bgsh-accent-text, #8a5419)", textDecoration: "none", overflow: "hidden" });
             var name = createElement("span", { text: "👤 " + author });
             Object.assign(name.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
             var badge = createElement("span", { text: "…", title: "正在统计今日更新" });
@@ -7155,7 +7315,7 @@
                         debugLog("记录作者更新已读状态失败:", author, error);
                     });
                 }
-                overlay.remove();
+                close();
             };
             link.addEventListener("click", async function(event) {
                 const uid = cachedFollowAuthorUID(author);
@@ -7220,9 +7380,12 @@
             if (sortByUpdate) sortAuthorElements();
         });
 
-        var close = function() { overlay.remove(); };
+        var cleanupEscape = function() {};
+        var close = function() { cleanupEscape(); overlay.remove(); };
+        overlay.bgshCloseDialog = close;
         closeButton.addEventListener("click", close);
-        overlay.addEventListener("click", function(event) { if (event.target === overlay) close(); });
+        bindBackdropClose(overlay, close);
+        cleanupEscape = bindOverlayEscape(overlay, close);
         dialog.append(header, body);
         overlay.appendChild(dialog);
         document.body.appendChild(overlay);
@@ -7360,14 +7523,18 @@
                 if (pid) {
                     let fid = getFidFromElement();
                     const tid = extractTid(window.location.href);
-                    const formHash = document.querySelector('input[name="formhash"]').value;
+                    const formHash = getFormHash();
+                    if (!formHash) {
+                        showToast("❌ 未找到表单校验码，请确认登录状态", "error");
+                        return;
+                    }
                     const url = `forum.php?mod=misc&action=postreview&do=support&tid=${tid}&pid=${pid}&hash=${formHash}`;
                     let response = await fetch(url);
                     let text = await response.text();
                     var parser = new DOMParser();
                     var doc = parser.parseFromString(text, "text/html");
-                    var nfl = doc.querySelector(".nfl");
-                    let content = nfl.textContent.replace(/[\r\n]/g, "").split(" ")[0];
+                    var nfl = doc.querySelector(".nfl, #messagetext, .alert_info, .alert_error");
+                    let content = (nfl ? nfl.textContent : "操作已提交").replace(/[\r\n]/g, "").trim().split(/\s+/)[0];
                     showToast(content, "info");
                 } else {
                     showToast("❌ 未找到支持元素", "error");
@@ -9008,6 +9175,8 @@
         function finishLoadingPages() {
             if (noMoreData) return;
             noMoreData = true;
+            clearTimeout(pendingLoadTimer);
+            clearTimeout(mutationCheckTimer);
             pageObserver?.disconnect();
             observer.disconnect();
             window.removeEventListener("scroll", checkAndLoad);
@@ -10306,7 +10475,7 @@
 
         let postLabel = "";
         const modalContent = `
-            <div id="organizeModal" role="dialog" aria-modal="true" aria-labelledby="organizePostTitle" style="display:none; position:fixed; z-index:1002; left:50%; top:50%; transform:translate(-50%, -50%); background:rgba(255,248,235,0.98); padding:16px; border-radius:16px; box-shadow:0 32px 80px rgba(0,0,0,0.25); border:1px solid rgba(255,200,150,0.3); width:min(500px,92vw); box-sizing:border-box; max-height:85vh; overflow:auto;">
+            <div id="organizeModal" role="dialog" aria-modal="true" aria-labelledby="organizePostTitle" style="display:none; position:fixed; z-index:1002; left:50%; top:50%; transform:translate(-50%, -50%); background:rgba(255,248,235,0.98); color:#3d2a1a; padding:16px; border-radius:16px; box-shadow:0 32px 80px rgba(0,0,0,0.25); border:1px solid rgba(255,200,150,0.3); width:min(500px,92vw); box-sizing:border-box; max-height:85vh; max-height:85dvh; overflow:auto;">
                 <div style="display:grid; gap:12px;">
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                         <strong id="organizePostTitle">整理发帖草稿</strong>
@@ -10435,6 +10604,7 @@
 
     function createMenuButton(settings) {
         const menuButton = document.createElement("button");
+        menuButton.type = "button";
         menuButton.className = "bgsh-toolbar-toggle";
         menuButton.title = settings.menuButtonIsVisible ? "隐藏工具栏" : "显示工具栏";
 
@@ -10611,20 +10781,26 @@
             document.body.appendChild(menuButton);
         }
 
-        // 用户拖动过按钮时优先使用记住的位置，并在窗口尺寸变化时重新夹取到可视区。
+        // 用户拖动过按钮时优先使用记住的位置，并在窗口尺寸变化时重新夹取到可视区（不覆写已保存坐标，避免软键盘弹出后永久偏移）。
+        if (!menuButton.dataset.bgshPositionBound) {
+            menuButton.dataset.bgshPositionBound = "1";
+            window.addEventListener("resize", () => {
+                if (!menuButton.isConnected) return;
+                const saved = readMenuButtonPosition();
+                if (saved) {
+                    applyMenuButtonPosition(menuButton, saved);
+                    return;
+                }
+                const currentTop = parseFloat(menuButton.style.top);
+                if (Number.isFinite(currentTop)) {
+                    const clamped = clampMenuButtonPosition(menuButton, 8, currentTop);
+                    menuButton.style.top = clamped.top + "px";
+                }
+            }, { passive: true });
+        }
         const savedPosition = readMenuButtonPosition();
         if (savedPosition) {
             applyMenuButtonPosition(menuButton, savedPosition);
-            if (!menuButton.dataset.bgshPositionBound) {
-                menuButton.dataset.bgshPositionBound = "1";
-                window.addEventListener("resize", () => {
-                    const position = applyMenuButtonPosition(menuButton, {
-                        left: parseFloat(menuButton.style.left) || savedPosition.left,
-                        top: parseFloat(menuButton.style.top) || savedPosition.top,
-                    });
-                    GM_setValue("bgshMenuButtonPosition", JSON.stringify(position));
-                }, { passive: true });
-            }
             return;
         }
 
@@ -10691,21 +10867,30 @@
     }
 
     function showUpdateDialog() {
+        if (document.querySelector(".updateDialog")) return;
         const dialogHTML = `
             <div style="position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); backdrop-filter:blur(12px); z-index:99999; display:flex; justify-content:center; align-items:center;">
-                <div style="background:rgba(255,248,235,0.92); backdrop-filter:blur(20px); padding:28px 36px; border-radius:20px; text-align:center; border:1px solid rgba(255,200,150,0.3); box-shadow:0 32px 80px rgba(0,0,0,0.25); max-width:400px;">
+                <div style="background:rgba(255,248,235,0.92); backdrop-filter:blur(20px); padding:28px 36px; border-radius:20px; text-align:center; border:1px solid rgba(255,200,150,0.3); box-shadow:0 32px 80px rgba(0,0,0,0.25); max-width:min(400px,calc(100vw - 32px)); box-sizing:border-box;">
                     <div style="font-size:48px; margin-bottom:12px;">🎉</div>
                     <p style="font-size:16px; font-weight:600; color:#4a2e1b; margin-bottom:8px;">有新版本可用！</p>
                     <p style="font-size:13px; color:#666; margin-bottom:20px;">九八堂脚本已更新，请点击下方按钮更新</p>
                     <a href="https://sleazyfork.org/zh-CN/scripts/512445-%E4%B9%9D%E5%85%AB%E5%A0%82%E6%B0%B8%E4%B9%85%E7%BD%91%E5%9D%80www-98t-la" target="_blank" rel="noopener noreferrer" style="display:inline-block; padding:10px 32px; background:linear-gradient(135deg,#f7971e,#ffd200); color:#3d2a1a; border-radius:10px; text-decoration:none; font-weight:500; margin-bottom:12px;">🔄 立即更新</a>
                     <br>
-                    <button onclick="this.closest('div[style]').parentElement.remove();" style="padding:6px 20px; border:none; background:rgba(0,0,0,0.06); border-radius:8px; cursor:pointer; color:#666; font-size:13px;">关闭</button>
+                    <button type="button" class="bgsh-update-close" style="padding:6px 20px; border:none; background:rgba(0,0,0,0.06); border-radius:8px; cursor:pointer; color:#666; font-size:13px;">关闭</button>
                 </div>
             </div>`;
 
         const tempDiv = document.createElement("div");
         tempDiv.className = "updateDialog";
         tempDiv.innerHTML = dialogHTML;
+        const backdrop = tempDiv.firstElementChild;
+        let cleanupEscape = () => {};
+        const close = () => { cleanupEscape(); tempDiv.remove(); };
+        tempDiv.querySelector(".bgsh-update-close")?.addEventListener("click", close);
+        if (backdrop) {
+            bindBackdropClose(backdrop, close);
+            cleanupEscape = bindOverlayEscape(backdrop, close);
+        }
         document.body.appendChild(tempDiv);
     }
     // #endregion
@@ -10716,7 +10901,7 @@
         "logoText", "tipsText", "quickReplyText", "displayBlockedTips", "autoPagination",
         "showHeatLevelBadge",
         "showImageButton", "defaultShowPostImages", "defaultHidePostImages", "enableTitleStyle", "titleStyleSize", "titleStyleWeight",
-        "largeResourceThresholdGb",
+        "largeResourceThresholdGb", "largeResourceTitleColor",
         "blockedUsers", "followedAuthors", "showAvatar", "maxGradeThread",
         "displayThreadImages", "previewWheelResizeEnabled",
         "threadPreviewCount", "visitedThreadColor", "displayThreadBuyInfo", "wideThreadLayout", "authorOnlyPosts",
@@ -10743,7 +10928,7 @@
     function isVolatileBackupKey(key) {
         return key === "lastCheckedUpdate" ||
             key === "bgshAuthorTodayThreadCountCacheV2" ||
-            /^bgshAuthorTodayThreadInfoCacheVd+$/.test(key) ||
+            /^bgshAuthorTodayThreadInfoCacheV\d+$/.test(key) ||
             key.indexOf("bgsh_cache_") === 0;
     }
 
@@ -10912,6 +11097,15 @@
                 errorLog("读取 115 推送设置失败:", error);
             }
         }
+        Object.keys(fallback).forEach(function(key) {
+            var stored = GM_getValue(key, undefined);
+            if (stored === undefined || stored === null) return;
+            if (typeof fallback[key] === "boolean") fallback[key] = stored === true;
+            else if (typeof fallback[key] === "number") {
+                var num = Number(stored);
+                if (Number.isFinite(num) && num > 0) fallback[key] = num;
+            } else fallback[key] = String(stored);
+        });
         return fallback;
     }
 
@@ -11027,12 +11221,12 @@
                                     <div class="bgsh-setting-item">
                                         <label for="largeResourceThresholdInput">📦 超大合集 大体积标题阈值：大于 <strong id="largeResourceThresholdValue">${settings.largeResourceThresholdGb}G</strong></label>
                                         <input type="range" id="largeResourceThresholdInput" value="${settings.largeResourceThresholdGb}" min="1" max="500" step="1" style="width:100%;">
-                                        <span class="bgsh-hint">标题中识别到 G/GB/GiB 数值且超过该阈值时，显示橙色粗体。默认 50G，可自行调到 100G。</span>
+                                        <span class="bgsh-hint">标题中识别到 G/GB/GiB 数值且超过该阈值时，显示高亮粗体（默认红色，可在下方自定义）。默认 50G，可自行调到 100G。</span>
                                     </div>
                                     <div class="bgsh-setting-item">
                                         <label for="threadPreviewCountInput">🖼️ 每个主题预览图数量</label>
                                         <input type="number" id="threadPreviewCountInput" value="${settings.threadPreviewCount}" min="1" max="20">
-                                        <span class="bgsh-hint">适用于板块列表，范围 1–12 张</span>
+                                        <span class="bgsh-hint">适用于板块列表，范围 1–20 张</span>
                                     </div>
                                     <div class="bgsh-setting-item">
                                         <label for="visitedThreadColorInput">🎨 已查看主题颜色</label>
@@ -11298,7 +11492,8 @@
         addStyles();
         const existingContainer = document.getElementById("settingsUIContainer");
         if (existingContainer) {
-            existingContainer.remove();
+            if (typeof existingContainer.bgshCloseSettings === "function") existingContainer.bgshCloseSettings();
+            else existingContainer.remove();
         }
 
         applyTheme(getTheme());
@@ -11317,15 +11512,24 @@
             cleanupDrag = makeDraggable(dialog, handle);
         }
 
+        const overlay = document.getElementById("settingsUIOverlay");
         const saveButton = document.getElementById("saveButton");
         const closeButton = document.getElementById("closeButton");
         const resetButton = document.getElementById("resetButton");
+        const initialThreshold = settings.largeResourceThresholdGb;
+        let thresholdPreviewed = false;
+        let saved = false;
+        let cleanupEscape = function() {};
 
         const closeSettings = function() {
             cleanupDrag();
-            document.removeEventListener('keydown', escHandler);
+            cleanupEscape();
+            if (!saved && thresholdPreviewed) {
+                setupLargeResourceTitleHighlights({ largeResourceThresholdGb: initialThreshold });
+            }
             container.remove();
         };
+        container.bgshCloseSettings = closeSettings;
 
         const largeResourceThresholdInput = document.getElementById("largeResourceThresholdInput");
         const largeResourceThresholdValue = document.getElementById("largeResourceThresholdValue");
@@ -11334,6 +11538,7 @@
                 var threshold = Math.max(1, Math.min(500,
                     parseInt(largeResourceThresholdInput.value, 10) || 50));
                 if (largeResourceThresholdValue) largeResourceThresholdValue.textContent = threshold + "G";
+                thresholdPreviewed = true;
                 setupLargeResourceTitleHighlights({ largeResourceThresholdGb: threshold });
             });
         }
@@ -11433,6 +11638,7 @@
 
         saveButton.addEventListener("click", function() {
             saveSettings(settings);
+            saved = true;
             closeSettings();
             showToast("✅ 设置已保存", "success");
         });
@@ -11450,6 +11656,7 @@
 
         const tabBtns = container.querySelectorAll(".bgsh-tab-btn");
         const tabPanels = container.querySelectorAll(".bgsh-tab-panel");
+        const settingsContent = container.querySelector(".bgsh-settings-content");
 
         tabBtns.forEach((btn) => {
             btn.addEventListener("click", function() {
@@ -11457,20 +11664,17 @@
                 tabPanels.forEach((p) => p.classList.remove("active"));
                 this.classList.add("active");
                 const targetId = this.dataset.tab;
-                document.getElementById(targetId).classList.add("active");
+                const panel = document.getElementById(targetId);
+                if (panel) panel.classList.add("active");
+                if (settingsContent) settingsContent.scrollTop = 0;
+                this.scrollIntoView?.({ block: "nearest", inline: "nearest" });
             });
         });
 
-        container.addEventListener("click", function(e) {
-            if (e.target && e.target.id === "settingsUIOverlay") {
-                closeSettings();
-            }
-        });
-
-        const escHandler = (e) => {
-            if (e.key === 'Escape' && container.isConnected) closeSettings();
-        };
-        document.addEventListener('keydown', escHandler);
+        if (overlay) {
+            bindBackdropClose(overlay, closeSettings);
+            cleanupEscape = bindOverlayEscape(overlay, closeSettings);
+        }
 
         // 允许外部指定打开后激活的页签（如帖子内「115 归档下载」卡片跳转到「📤 115推送」）
         if (initialTab) {
@@ -11542,7 +11746,7 @@
             autoPagination: true,                   // 自动翻页
             // --- 显示 ---
             enableTitleStyle: true,                 // 启用帖子标题样式
-            titleStyleSize: 16,                     // 📏 标题字体大小(px)
+            titleStyleSize: 14,                     // 📏 标题字体大小(px)
             titleStyleWeight: 700,                  // 💪 标题字体粗细
             largeResourceThresholdGb: 50,           // 📦 超大合集 大体积标题阈值(G)
             largeResourceTitleColor: "#EE1B2E",     // 📦 大体积标题颜色(红)
@@ -11971,18 +12175,18 @@
         viewer.appendChild(clonedImg);
         overlay.append(viewer, actions);
 
+        let cleanupEscape = function() {};
         const close = function() {
-            document.removeEventListener('keydown', onKeyDown);
+            cleanupEscape();
             overlay.remove();
         };
-        const onKeyDown = function(event) { if (event.key === 'Escape') close(); };
         clonedImg.addEventListener('click', function(event) { event.stopPropagation(); });
         actions.addEventListener('click', function(event) { event.stopPropagation(); });
         closeButton.addEventListener('click', close);
-        overlay.addEventListener('click', function(event) {
-            if (event.target === overlay || event.target === viewer) close();
+        bindBackdropClose(overlay, close, function(target) {
+            return target === overlay || target === viewer;
         });
-        document.addEventListener('keydown', onKeyDown);
+        cleanupEscape = bindOverlayEscape(overlay, close);
         document.body.appendChild(overlay);
     }
 
@@ -12197,7 +12401,6 @@
         });
         var dialog = createElement('div', { className: 'bgsh-dialog' });
         dialog.style.width = 'min(430px, 94vw)';
-        dialog.style.maxHeight = 'none';
 
         var header = createElement('div', { className: 'bgsh-dialog-header' });
         var title = createElement('div', {
@@ -12206,7 +12409,8 @@
         });
         var closeButton = createElement('button', {
             className: 'bgsh-dialog-close',
-            text: '×'
+            text: '×',
+            attrs: { type: 'button' }
         });
         header.append(title, closeButton);
 
@@ -12302,8 +12506,8 @@
             attrs: { type: 'button' }
         });
         resetButton.style.width = 'auto';
-        resetButton.style.background = 'rgba(0,0,0,.07)';
-        resetButton.style.color = '#666';
+        resetButton.style.background = 'rgba(128,128,128,.16)';
+        resetButton.style.color = 'inherit';
         doneButton.style.width = 'auto';
         footer.append(resetButton, doneButton);
         dialog.append(header, body, footer);
@@ -12317,13 +12521,10 @@
             setPreviewSize(normalized);
         }
 
+        var cleanupEscape = function() {};
         function closeDialog() {
-            document.removeEventListener('keydown', handleKeydown);
+            cleanupEscape();
             overlay.remove();
-        }
-
-        function handleKeydown(event) {
-            if (event.key === 'Escape') closeDialog();
         }
 
         overlay.bgshCloseDialog = closeDialog;
@@ -12350,10 +12551,8 @@
         addSafeEventListener(resetButton, 'click', function() { applyValue(180); });
         addSafeEventListener(doneButton, 'click', closeDialog);
         addSafeEventListener(closeButton, 'click', closeDialog);
-        addSafeEventListener(overlay, 'click', function(event) {
-            if (event.target === overlay) closeDialog();
-        });
-        document.addEventListener('keydown', handleKeydown);
+        bindBackdropClose(overlay, closeDialog);
+        cleanupEscape = bindOverlayEscape(overlay, closeDialog);
     }
 
     function setupPreviewWheelScaling() {
@@ -12421,13 +12620,13 @@
                 syncAllPreviewBoxSizes(getPreviewSize());
             }, 120);
         });
-    }
 
-    if (typeof GM_addValueChangeListener === 'function') {
-        GM_addValueChangeListener('bgsh_previewSize', function(name, oldValue, newValue) {
-            applyPreviewSize(newValue);
-            updatePreviewSizeButton(newValue);
-        });
+        if (typeof GM_addValueChangeListener === 'function') {
+            GM_addValueChangeListener('bgsh_previewSize', function(name, oldValue, newValue) {
+                applyPreviewSize(newValue);
+                updatePreviewSizeButton(newValue);
+            });
+        }
     }
 
     
@@ -12439,7 +12638,7 @@ async function main() {
         const knownForum = forumHostPattern.test(page.hostname);
         const isPortal = knownForum && /\/portal\.php$/i.test(page.pathname) && (!model || model === "index");
         const isThread = knownForum && getPostPageTid(page) && getThreadPostList(document);
-        if (!/色花堂|98堂/.test(document.title) && !isFavoritePageURL(page.href) && !isPortal && !isThread) {
+        if (is115Host(page.hostname) || (!/色花堂|98堂/.test(document.title) && !isFavoritePageURL(page.href) && !isPortal && !isThread)) {
             return;
         }
         const root = document.documentElement;
@@ -12472,17 +12671,19 @@ async function main() {
         }
     }
 
-    GM_registerMenuCommand("⚙️ 九八堂设置", () => {
-        createSettingsUI(getSettings());
-    });
+    if (isForumSitePage()) {
+        GM_registerMenuCommand("⚙️ 九八堂设置", () => {
+            createSettingsUI(getSettings());
+        });
 
-    GM_registerMenuCommand("🌓 切换主题", () => {
-        const current = getTheme();
-        const themes = ['auto', 'light', 'dark'];
-        const next = themes[(themes.indexOf(current) + 1) % themes.length];
-        setTheme(next);
-        showToast(`🌓 主题已切换: ${next === 'auto' ? '跟随系统' : next}`, 'success');
-    });
+        GM_registerMenuCommand("🌓 切换主题", () => {
+            const current = getTheme();
+            const themes = ['auto', 'light', 'dark'];
+            const next = themes[(themes.indexOf(current) + 1) % themes.length];
+            setTheme(next);
+            showToast(`🌓 主题已切换: ${next === 'auto' ? '跟随系统' : next}`, 'success');
+        });
+    }
 
 
     // #region 搜索加强版（内嵌：98堂搜索加强版 v1.9.5）
@@ -12491,6 +12692,7 @@ async function main() {
 const showingFollowedAuthorPosts = (() => {
     'use strict';
     if (window.top !== window.self) return; // 原脚本 @noframes：不在 iframe 内运行
+    if (!isForumSitePage()) return; // 主脚本以 *://*/* 匹配，避免在无关站点与 115 注入样式和全局监听
     if (document.getElementById('s98-installed')) return;
     const marker = document.createElement('meta');
     marker.id = 's98-installed';
@@ -13813,7 +14015,7 @@ const showingFollowedAuthorPosts = (() => {
         .s98-result-list>.s98-result h3 a{white-space:normal!important;overflow-wrap:anywhere}
         .s98-result.s98-read-strike h3 a{text-decoration:line-through!important;opacity:.72}
         .s98-result.s98-read-highlight h3 a{background:#fff0a8!important;color:#654b00!important;border-radius:3px;padding:0 2px}
-        body.bgsh-follow-posts-body{margin:0;padding:0;min-width:0;min-height:100vh;background:#f6f8fa}
+        body.bgsh-follow-posts-body{margin:0;padding:0;min-width:0;min-height:100vh;min-height:100dvh;background:#f6f8fa}
         .bgsh-follow-posts-page{width:100%;max-width:1920px;margin:0 auto;padding:clamp(12px,3vw,28px)}
         .bgsh-follow-posts-page h1{margin:0;font:700 22px/1.4 system-ui,sans-serif}
         .bgsh-follow-posts-page .s98-result{background:var(--s98-bg)}
@@ -13851,7 +14053,7 @@ const showingFollowedAuthorPosts = (() => {
         .s98 .s98-thumbs::-webkit-scrollbar{height:4px}
         .s98 .s98-thumbs::-webkit-scrollbar-thumb{background:#9db4c6;border-radius:2px}
         .s98-overlay{position:fixed;inset:0;z-index:2147483600;background:#0009;display:flex;align-items:center;justify-content:center;padding:12px}
-        .s98-dialog{background:var(--s98-bg);border:1px solid var(--s98-border);border-radius:8px;padding:16px;width:650px;max-width:100%;max-height:94vh;overflow:auto;box-shadow:0 12px 60px #0006}
+        .s98-dialog{background:var(--s98-bg);border:1px solid var(--s98-border);border-radius:8px;padding:16px;width:650px;max-width:100%;max-height:94vh;max-height:94dvh;overflow:auto;box-shadow:0 12px 60px #0006}
         .s98-dialog h2{font:600 19px/1.5 system-ui;margin:0 0 12px}.s98-dialog textarea{display:block;width:100%;min-height:76px;border:1px solid var(--s98-border);border-radius:4px;padding:6px;resize:vertical}
         .s98-dialog-settings>.s98-dialog-heading{position:sticky;top:0;z-index:1;flex-wrap:nowrap;justify-content:space-between;padding:6px 0;background:var(--s98-bg)}
         .s98-dialog-settings>.s98-dialog-heading h2{margin:0;min-width:0}
@@ -13868,11 +14070,11 @@ const showingFollowedAuthorPosts = (() => {
         .s98-board-options{max-height:320px;overflow:auto;overscroll-behavior-y:contain;margin-top:8px}.s98-board-options fieldset{border:1px solid var(--s98-border);padding:8px;margin:8px 0;min-width:0}
         .s98-board-options legend{font-weight:600;overflow-wrap:anywhere;max-width:100%}
         .s98-board-choice{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;margin:6px 0;overflow-wrap:anywhere}.s98-board-choice label{white-space:nowrap}
-        .s98-viewer{width:1100px}.s98-image-stage{display:flex;align-items:center;justify-content:center;overflow:auto;height:65vh;background:#192027;border-radius:4px}
+        .s98-viewer{width:1100px}.s98-image-stage{display:flex;align-items:center;justify-content:center;overflow:auto;height:65vh;height:65dvh;background:#192027;border-radius:4px}
         .s98-image-stage img{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center}
         .s98-popup{position:fixed;z-index:2147483599;max-width:calc(100vw - 16px);background:#fff;border:1px solid #b8c4cd;border-radius:6px;padding:8px;box-shadow:0 4px 20px #0003;overflow-wrap:anywhere}
         .s98-popup .s98-status{max-width:300px}
-        @media(max-width:520px){.s98-toolbar{padding:8px}.s98-dialog{padding:12px}.s98-overlay{padding:6px}.s98-image-stage{height:60vh}.s98-summary{flex-basis:100%;margin-left:0}}
+        @media(max-width:520px){.s98-toolbar{padding:8px}.s98-dialog{padding:12px}.s98-overlay{padding:6px}.s98-image-stage{height:60vh;height:60dvh}.s98-summary{flex-basis:100%;margin-left:0}}
     `);
 
     let closeDialog = null;
@@ -13890,9 +14092,13 @@ const showingFollowedAuthorPosts = (() => {
         };
         if (title !== '热搜词') heading.append(button('关闭', close, { 'aria-label': '关闭弹窗' }));
         box.append(heading); overlay.append(box); document.body.append(overlay);
-        overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+        bindBackdropClose(overlay, close);
         function keyHandler(e) {
-            if (e.key === 'Escape') { e.preventDefault(); close(); }
+            if (!overlay.isConnected) { document.removeEventListener('keydown', keyHandler); return; }
+            if (e.key === 'Escape') {
+                if (!e.defaultPrevented && !e.isComposing && isTopmostOverlay(overlay)) { e.preventDefault(); close(); }
+                return;
+            }
             if (e.key !== 'Tab') return;
             const focusable = [...box.querySelectorAll('button, a[href], input, select, textarea')].filter(x => !x.disabled && !x.hidden && x.getClientRects().length);
             const first = focusable[0], last = focusable.at(-1);
@@ -14753,7 +14959,6 @@ const showingFollowedAuthorPosts = (() => {
         }
         toolbarBody = el('div', { class: 's98-toolbar-body', id: 's98-toolbar-options', role: 'region', 'aria-label': '筛选与设置面板' });
         toolbar.append(header, toolbarBody);
-        toolbar.addEventListener('change', () => noteSearchSessionActivity(true));
         setToolbarExpanded(toolbarExpanded);
         const controls = el('div', { class: 's98-row' });
         const modeLabel = el('label', {}, '图片：');
@@ -15183,6 +15388,7 @@ const showingFollowedAuthorPosts = (() => {
             return true;
         }
         toolbar = el('section', { class: 's98 s98-toolbar', 'aria-label': '搜索增强' }); root.before(toolbar);
+        toolbar.addEventListener('change', () => noteSearchSessionActivity(true));
         toolbar.classList.toggle('s98-toolbar-mobile', root.matches(mobileSearchResultsSelector));
         footer = el('div', { class: 's98 s98-footer' });
         pageStatus = el('div', { class: 's98-status', role: 'status' });
@@ -15500,7 +15706,8 @@ const showingFollowedAuthorPosts = (() => {
         const selection = window.getSelection(); const text = selection?.toString().trim();
         if (!text || text.length < 2 || text.length > 200 || !selection.rangeCount) return;
         const excluded = '.s98, input, textarea, select, [contenteditable]:not([contenteditable="false"])';
-        if (selection.anchorNode?.parentElement?.closest(excluded) || selection.focusNode?.parentElement?.closest(excluded)) return;
+        const elementForNode = node => node?.nodeType === 1 ? node : node?.parentElement;
+        if (elementForNode(selection.anchorNode)?.closest(excluded) || elementForNode(selection.focusNode)?.closest(excluded)) return;
         const rangeBounds = selection.getRangeAt(0).getBoundingClientRect();
         if (!point && !rangeBounds.width && !rangeBounds.height) return;
         searchPopup?.remove();
@@ -15527,7 +15734,13 @@ const showingFollowedAuthorPosts = (() => {
             searchPopup?.remove(); searchPopup = null;
         }
     });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape') { searchPopup?.remove(); searchPopup = null; } });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && searchPopup && isTopmostOverlay(searchPopup)) {
+            e.preventDefault();
+            searchPopup.remove();
+            searchPopup = null;
+        }
+    });
     let scrollScheduled = false, lastScroll = window.scrollY;
     window.addEventListener('scroll', () => {
         if (scrollScheduled) return;
@@ -17446,9 +17659,10 @@ const showingFollowedAuthorPosts = (() => {
       .tm115-netdisk-panel {
         position: fixed;
         inset: max(12px, env(safe-area-inset-top)) auto auto 12px;
-        z-index: 2147483647;
+        z-index: 2147483640;
         width: min(460px, calc(100vw - 24px));
         max-height: 75vh;
+        max-height: 75dvh;
         overflow: auto;
         box-sizing: border-box;
         overflow-wrap: anywhere;
@@ -17640,10 +17854,11 @@ const showingFollowedAuthorPosts = (() => {
 
       .tm115-txt-panel {
         position: absolute;
-        z-index: 999999;
+        z-index: 99991;
         box-sizing: border-box;
         width: min(520px, calc(100vw - 20px));
         max-height: min(480px, 70vh);
+        max-height: min(480px, 70dvh);
         display: flex;
         flex-direction: column;
         border-radius: 10px;
@@ -18234,11 +18449,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   function showZipPasswordDialog(fileName, hint, onConfirm) {
     const overlay = document.createElement("div");
+    overlay.id = "tm115_zip_pwd_overlay";
     Object.assign(overlay.style, {
       position: "fixed",
       inset: "0",
       background: "rgba(0,0,0,.45)",
-      zIndex: "2147483647",
+      zIndex: "2147483645",
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
@@ -18264,10 +18480,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       <div style="font-size:12px;color:#666;margin-bottom:10px;word-break:break-all">${escapeHtml(fileName)}</div>
       ${hintHtml}
       <input type="password" placeholder="请输入解压密码"
-        style="width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid #ccc;border-radius:4px;font-size:13px;outline:none;margin-bottom:14px">
+        style="width:100%;box-sizing:border-box;padding:7px 10px;border:1px solid #ccc;border-radius:4px;font-size:13px;color:#222;background:#fff;outline:none;margin-bottom:14px">
       <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button data-cancel style="padding:6px 16px;border:1px solid #ccc;background:#f5f5f5;border-radius:4px;cursor:pointer;font-size:13px">取消</button>
-        <button data-ok style="padding:6px 16px;border:none;background:#e4393c;color:#fff;border-radius:4px;cursor:pointer;font-size:13px">确定</button>
+        <button type="button" data-cancel style="padding:6px 16px;border:1px solid #ccc;background:#f5f5f5;color:#333;border-radius:4px;cursor:pointer;font-size:13px">取消</button>
+        <button type="button" data-ok style="padding:6px 16px;border:none;background:#e4393c;color:#fff;border-radius:4px;cursor:pointer;font-size:13px">确定</button>
       </div>
     `;
 
@@ -18275,7 +18491,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const cancelBtn = box.querySelector("[data-cancel]");
     const okBtn = box.querySelector("[data-ok]");
 
+    let closed = false;
+    let cleanupEscape = () => {};
     function close(val) {
+      if (closed) return;
+      closed = true;
+      cleanupEscape();
       overlay.remove();
       onConfirm(val);
     }
@@ -18283,12 +18504,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     cancelBtn.addEventListener("click", () => close(null));
     okBtn.addEventListener("click", () => close(input.value));
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") close(input.value);
-      if (e.key === "Escape") close(null);
+      if (e.key === "Enter" && !e.isComposing) close(input.value);
     });
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) close(null);
-    });
+    bindBackdropClose(overlay, () => close(null));
+    cleanupEscape = bindOverlayEscape(overlay, () => close(null));
 
     overlay.appendChild(box);
     document.body.appendChild(overlay);
@@ -18367,8 +18586,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   function show115AttachmentFallback(btn, extension, error, onFile) {
-    const previous = btn.parentElement.querySelector(`.tm115-local-file[data-type="${extension}"]`);
-    previous?.remove();
+    if (!btn || !btn.isConnected) return;
+    btn._fallback?.remove();
     const fallback = createStyledButton("解析本地文件", "secondary");
     fallback.classList.add("tm115-local-file");
     fallback.dataset.type = extension;
@@ -18386,6 +18605,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       input.click();
     });
     btn.after(fallback);
+    btn._fallback = fallback;
     notify(`${error?.message || "附件加载失败"}。也可以选取已下载的附件解析。`);
   }
 
@@ -18646,11 +18866,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     panel.id = "tm115_extract_status_panel";
     panel.style.cssText = `
     position: fixed;
-    right: 24px;
+    right: 12px;
+    right: max(12px, env(safe-area-inset-right));
     bottom: 92px;
-    z-index: 999998;
-    width: 420px;
-    max-height: 360px;
+    bottom: max(92px, env(safe-area-inset-bottom));
+    z-index: 99990;
+    box-sizing: border-box;
+    width: min(420px, calc(100vw - 24px));
+    max-height: min(360px, 50vh);
+    max-height: min(360px, 50dvh);
     overflow: auto;
     background: linear-gradient(180deg, #fffaf1, #fff);
     color: #3d2a1a;
@@ -18665,18 +18889,30 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   `;
 
     panel.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-      <strong style="font-size:13px;color:#c47a1a;">115 自动解压状态</strong>
-      <button id="tm115_extract_status_clear" style="
-        border:none;
-        border-radius:8px;
-        padding:3px 8px;
-        cursor:pointer;
-        background: linear-gradient(135deg, #f7971e, #ffd200);
-        color:#3d2a1a;
-        font-weight:700;
-        font-size:12px;
-      ">清空</button>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+      <strong style="font-size:13px;color:#c47a1a;min-width:0;">115 自动解压状态</strong>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <button type="button" id="tm115_extract_status_clear" style="
+          border:none;
+          border-radius:8px;
+          padding:3px 8px;
+          cursor:pointer;
+          background: linear-gradient(135deg, #f7971e, #ffd200);
+          color:#3d2a1a;
+          font-weight:700;
+          font-size:12px;
+        ">清空</button>
+        <button type="button" id="tm115_extract_status_close" aria-label="收起解压状态面板" style="
+          border:1px solid rgba(247, 151, 30, .38);
+          border-radius:8px;
+          padding:3px 8px;
+          cursor:pointer;
+          background:#fff;
+          color:#7a4615;
+          font-weight:700;
+          font-size:12px;
+        ">收起</button>
+      </div>
     </div>
     <div id="tm115_extract_status_body"></div>
   `;
@@ -18688,6 +18924,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       .addEventListener("click", () => {
         const body = panel.querySelector("#tm115_extract_status_body");
         if (body) body.innerHTML = "";
+      });
+    panel
+      .querySelector("#tm115_extract_status_close")
+      .addEventListener("click", () => {
+        panel.style.display = "none";
       });
 
     return panel;
@@ -18870,13 +19111,17 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     injectTm115Styles();
 
     // 移除残留实例
-    document.getElementById("tm115_cookie_modal")?.remove();
-    document.getElementById("tm115_cookie_mask")?.remove();
+    const existingMask = document.getElementById("tm115_cookie_mask");
+    if (typeof existingMask?.bgshCloseDialog === "function") existingMask.bgshCloseDialog();
+    else {
+      document.getElementById("tm115_cookie_modal")?.remove();
+      existingMask?.remove();
+    }
 
     const mask = document.createElement("div");
     mask.id = "tm115_cookie_mask";
     mask.style.cssText =
-      "position:fixed;inset:0;z-index:999998;background:rgba(0,0,0,.38);backdrop-filter:blur(3px);";
+      "position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.38);backdrop-filter:blur(3px);";
 
     const modal = document.createElement("div");
     modal.id = "tm115_cookie_modal";
@@ -18885,8 +19130,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       "left:50%",
       "top:50%",
       "transform:translate(-50%,-50%)",
-      "z-index:999999",
+      "z-index:100001",
       "width:min(460px,calc(100vw - 32px))",
+      "max-height:calc(100vh - 24px)",
+      "max-height:calc(100dvh - 24px)",
+      "overflow-y:auto",
       "border-radius:18px",
       "background:#fff",
       "box-shadow:0 22px 60px rgba(0,0,0,.26)",
@@ -18919,10 +19167,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     document.body.appendChild(mask);
     document.body.appendChild(modal);
 
+    let cleanupEscape = () => {};
     const close = () => {
+      cleanupEscape();
       mask.remove();
       modal.remove();
     };
+    mask.bgshCloseDialog = close;
 
     modal
       .querySelector("#tm115_cookie_modal_close")
@@ -18930,7 +19181,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     modal
       .querySelector("#tm115_cookie_cancel")
       .addEventListener("click", close);
-    mask.addEventListener("click", close);
+    bindBackdropClose(mask, close);
+    cleanupEscape = bindOverlayEscape(mask, close);
 
     modal
       .querySelector("#tm115_cookie_confirm")
