@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番号搜索与纸鸢批量磁力
 // @namespace    local.jav-kiteyuan-batch
-// @version      1.3.1
+// @version      1.3.2
 // @updateURL    https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @downloadURL  https://york2858.github.io/userscripts/JAV-Kiteyuan-Batch.user.js
 // @description  从 JavTrailers 和 SupJav 传入单个或多个番号到 Reex，也可批量查询纸鸢并复制磁力或打开手机云下载。
@@ -66,32 +66,36 @@
     }
 
     function addStyle() {
+        if (document.getElementById('jmk-style')) return;
         const style = element('style');
+        style.id = 'jmk-style';
         style.textContent = `
             .jmk-ui {color-scheme:dark;color:#eff4fb;background:#172130;font:14px/1.4 system-ui,sans-serif;
                 text-align:left;box-sizing:border-box;letter-spacing:normal;text-transform:none}
             .jmk-ui a,.jmk-ui button {display:inline-flex;align-items:center;justify-content:center;
-                min-height:34px;padding:4px 9px;border:1px solid #516682;border-radius:7px;background:#243850;
+                min-height:34px;margin:0;padding:4px 9px;border:1px solid #516682;border-radius:7px;background:#243850;
                 color:#eff4fb;font:inherit;text-decoration:none;cursor:pointer;box-sizing:border-box;white-space:nowrap}
             .jmk-ui a:focus-visible,.jmk-ui button:focus-visible,.jmk-ui input:focus-visible {outline:2px solid #9fceff;outline-offset:2px}
             .jmk-ui button:disabled {opacity:.55;cursor:default}
             .jmk-ui a[aria-disabled=true] {opacity:.55;cursor:default}
-            .jmk-ui input[type=checkbox] {flex:none;width:18px;height:18px;margin:0;accent-color:#8cc7ff;cursor:pointer}
+            .jmk-ui input[type=checkbox] {flex:none;width:18px;height:18px;min-width:0;margin:0;padding:0;appearance:auto;accent-color:#8cc7ff;cursor:pointer}
             .jmk-ui[hidden],.jmk-ui [hidden] {display:none!important}
             .jmk-actions {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
             .jmk-date-check {display:inline-flex;align-items:center;vertical-align:middle;margin-inline-start:6px;
                 flex:none;color-scheme:dark;cursor:pointer}
             .jmk-date-check[hidden] {display:none!important}
-            .jmk-date-check input {width:16px;height:16px;margin:0;accent-color:#8cc7ff;cursor:pointer}
+            .jmk-date-check input {width:16px;height:16px;min-width:0;margin:0;padding:0;appearance:auto;accent-color:#8cc7ff;cursor:pointer}
             .jmk-batch-open .jmk-date-line {display:inline-flex!important;align-items:center!important;
                 justify-content:flex-start!important;flex-flow:row nowrap!important;white-space:nowrap!important}
             .jmk-batch-open .jmk-date-line.jmk-date-line-block {display:flex!important}
             .jmk-supjav-date {display:inline-block;white-space:nowrap}
-            .jmk-check-corner {position:absolute;inset:6px 6px auto auto;margin:0;z-index:2}
+            .jmk-check-corner {position:absolute;inset:6px 6px auto auto;margin:0;padding:4px;border-radius:6px;
+                background:rgba(23,33,48,.78);z-index:2}
             .jmk-code-trigger {cursor:pointer}
-            .jmk-code-menu {position:fixed;display:flex;gap:6px;padding:5px;z-index:2147483601;
-                border:1px solid #516682;border-radius:8px;box-shadow:0 4px 18px #0007}
-            .jmk-eye.jmk-ui {position:fixed;right:max(12px,env(safe-area-inset-right));top:80px;z-index:2147483602;
+            .jmk-code-menu {position:fixed;display:flex;flex-wrap:wrap;gap:6px;padding:5px;z-index:2147483601;
+                max-width:calc(100vw - 16px);border:1px solid #516682;border-radius:8px;box-shadow:0 4px 18px #0007}
+            .jmk-eye.jmk-ui {position:fixed;right:max(12px,env(safe-area-inset-right));top:max(80px,env(safe-area-inset-top));z-index:2147483602;
+                scroll-margin:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
                 display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;
                 background:#ff6b6b;color:white;cursor:grab;touch-action:none;user-select:none;box-shadow:0 4px 20px #ff6b6b4d}
             .jmk-eye.jmk-ui:active {cursor:grabbing}
@@ -100,35 +104,46 @@
             .jmk-float {position:fixed;z-index:2147483600;left:max(8px,env(safe-area-inset-left));
                 right:max(8px,env(safe-area-inset-right));bottom:calc(8px + env(safe-area-inset-bottom));margin:auto;
                 max-width:680px;border:1px solid #516682;border-radius:11px;padding:8px;box-shadow:0 4px 18px #0007}
-            .jmk-source-toolbar {position:fixed;z-index:2147483600;top:130px;right:max(12px,env(safe-area-inset-right));
-                display:flex;flex-direction:column;align-items:center;gap:6px;padding:4px 0;
-                max-height:calc(100vh - 134px);overflow-y:auto;overscroll-behavior-y:contain;background:transparent}
+            .jmk-notice {display:flex;align-items:center;justify-content:space-between;gap:8px;overflow-wrap:anywhere}
+            .jmk-notice > span {min-width:0}
+            .jmk-notice > button {flex:none}
+            .jmk-source-toolbar {position:fixed;z-index:2147483600;top:calc(max(80px,env(safe-area-inset-top)) + 50px);
+                right:max(12px,env(safe-area-inset-right));display:flex;flex-direction:column;align-items:center;
+                gap:6px;padding:4px 0;max-height:calc(100vh - max(80px,env(safe-area-inset-top)) - 54px - env(safe-area-inset-bottom));
+                max-height:calc(100dvh - max(80px,env(safe-area-inset-top)) - 54px - env(safe-area-inset-bottom));
+                overflow-y:auto;overscroll-behavior-y:contain;background:transparent}
             .jmk-source-toolbar > * {flex:none}
-            .jmk-source-toolbar > :is(button,a) {width:108px;min-width:108px;max-width:108px;min-height:0;
-                padding:8px 10px;margin:0;border:0;border-radius:10px;font-size:13px;font-weight:500;
+            .jmk-source-toolbar > :is(button,a) {width:112px;min-width:112px;max-width:112px;min-height:0;
+                padding:8px;margin:0;border:0;border-radius:10px;font-size:13px;font-weight:500;
                 line-height:1.3;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
                 color:#3d2a1a;background:linear-gradient(135deg,#f7971e,#ffd200);
                 box-shadow:0 4px 15px rgba(0,0,0,.1);transition:all .3s ease}
+            .jmk-source-toolbar > button.jmk-page-status {width:auto;max-width:calc(100vw - 16px);padding:8px 10px}
             .jmk-source-toolbar > :is(button,a):hover {transform:translateY(-2px);box-shadow:0 8px 30px rgba(247,151,30,.4)}
             .jmk-source-toolbar > :is(button,a):active {transform:scale(.96)}
             .jmk-source-toolbar > :is(button:disabled,a[aria-disabled=true]) {opacity:1;color:#65615b;
                 background:#dedbd6;box-shadow:none;transform:none;transition:none;cursor:default}
-            .jmk-source-toolbar > [aria-live] {color:#3d2a1a;background:#fff8eb;padding:2px 8px;border-radius:10px;
-                font-size:13px;font-weight:500;line-height:1.3;text-align:center}
+            .jmk-source-toolbar > span[aria-live] {color:#3d2a1a;background:#fff8eb;padding:2px 8px;border-radius:10px;
+                font-size:13px;font-weight:500;line-height:1.3;text-align:center;white-space:nowrap}
             @media (max-width:640px) {
                 .jmk-source-toolbar {right:max(6px,env(safe-area-inset-right));gap:4px}
-                .jmk-source-toolbar > :is(button,a) {min-width:36px;padding:4px 8px;font-size:11px}
-                .jmk-source-toolbar > [aria-live] {font-size:11px}
+                .jmk-source-toolbar > :is(button,a) {width:102px;min-width:102px;max-width:102px;min-height:32px;
+                    padding:6px;font-size:12px}
+                .jmk-source-toolbar > button.jmk-page-status {width:auto;max-width:calc(100vw - 16px);padding:6px 8px}
+                .jmk-source-toolbar > span[aria-live] {font-size:11px}
             }
             .jmk-status {margin:5px 0;overflow-wrap:anywhere}
             .jmk-results {top:max(8px,env(safe-area-inset-top));bottom:calc(12px + env(safe-area-inset-bottom));
                 display:flex;flex-direction:column;overflow:auto;padding:12px;overscroll-behavior:contain}
-            .jmk-results h2,.jmk-results h3 {margin:3px 0;color:inherit;font:600 16px/1.4 system-ui,sans-serif}
-            .jmk-group {padding:8px 0;border-top:1px solid #3a4b60}
-            .jmk-result {display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer;overflow-wrap:anywhere}
+            .jmk-results > * {flex:none}
+            .jmk-results h2,.jmk-results h3 {margin:3px 0;color:inherit;font:600 16px/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
+            .jmk-group {padding:8px 0;border-top:1px solid #3a4b60;overflow-wrap:anywhere}
+            .jmk-group > a {max-width:100%;white-space:normal;text-align:center;overflow-wrap:anywhere}
+            .jmk-result {display:flex;align-items:center;gap:8px;min-width:0;padding:5px 0;cursor:pointer;overflow-wrap:anywhere}
             .jmk-match {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:5px;
                 padding:5px 0;border-bottom:1px solid #2d3d51}
             .jmk-match-select {display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;gap:8px;min-width:0;cursor:pointer}
+            .jmk-match-select > span {min-width:0}
             .jmk-match-title {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
             .jmk-match-open .jmk-match-title {-webkit-line-clamp:unset}
             .jmk-match-summary {display:block;margin-top:2px;color:#b7c6d9;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -142,7 +157,7 @@
             .jmk-engines summary {cursor:pointer;overflow-wrap:anywhere}
             .jmk-engine-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:0 7px;
                 max-height:154px;overflow:auto;overscroll-behavior:contain}
-            .jmk-results textarea {width:100%;min-height:100px;color:#eff4fb;background:#0e1927;box-sizing:border-box}
+            .jmk-results textarea {width:100%;min-height:100px;padding:6px;border:1px solid #516682;border-radius:7px;color:#eff4fb;background:#0e1927;box-sizing:border-box}
         `;
         (document.head || document.documentElement).append(style);
     }
@@ -175,7 +190,7 @@
     function readList(value) {
         try {
             const items = JSON.parse(value || '[]');
-            return Array.isArray(items) ? [...new Set(items.map(singleCode).filter(Boolean))] : [];
+            return Array.isArray(items) ? uniqueCodes(items.map(singleCode).filter(Boolean)) : [];
         } catch {
             return [];
         }
@@ -196,10 +211,16 @@
     }
 
     function uniqueCodes(codes) {
-        return [...new Map(codes.map((code) => [codeKey(code), code])).values()];
+        const seen = new Map();
+        for (const code of codes) {
+            const key = codeKey(code);
+            if (!seen.has(key)) seen.set(key, code);
+        }
+        return [...seen.values()];
     }
 
     function setSearchAction(action, href) {
+        action.setAttribute('role', 'link');
         if (href) action.href = href;
         else action.removeAttribute('href');
         action.setAttribute('aria-disabled', String(!href));
@@ -222,6 +243,7 @@
         const terms = uniqueCodes(codes);
         action.dataset.overflow = terms.length > 100 ? '1' : '';
         action.textContent = action.dataset.overflow ? 'Reex 限 100 个' : 'Reex 搜索';
+        action.title = action.dataset.overflow ? 'Reex 每批最多 100 个，请分批选择。' : '';
         setSearchAction(action, terms.length && !action.dataset.overflow
             ? 'reexlite://search?' + terms.map((term) => 'q=' + encodeURIComponent(term)).join('&')
             : '');
@@ -243,6 +265,10 @@
         } catch { return ''; }
     }
 
+    function currentPath() {
+        try { return decodeURIComponent(location.pathname); } catch { return location.pathname; }
+    }
+
     function isDetailPath(path) {
         return SOURCE_HOST === 'javtrailers.com' ? /^\/video\/[^/]+\/?$/i.test(path)
             : /^\/(?:[a-z]{2}\/)?\d{3,}(?:[-_].+)?\.html\/?$/i.test(path);
@@ -253,16 +279,21 @@
 
     function nextPage(doc) {
         const current = new URL(doc.baseURI);
-        const pageNumber = (url) => Number(url.searchParams.get('page') || url.searchParams.get('paged')
-            || url.pathname.match(/\/page\/(\d+)\/?$/)?.[1] || 1);
+        const pageNumber = (url) => {
+            const raw = url.searchParams.get('page') || url.searchParams.get('paged')
+                || url.pathname.match(/\/page\/(\d+)\/?$/)?.[1];
+            const parsed = Number(raw);
+            return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+        };
         const number = pageNumber(current) + 1;
         let numbered;
+        let numberedInPager = false;
         for (const anchor of doc.querySelectorAll('a[href],link[rel~="next"][href]')) {
             const text = anchor.textContent.trim();
-            const label = anchor.getAttribute('aria-label') || anchor.title || text;
+            const label = (anchor.getAttribute('aria-label') || anchor.title || text).trim();
             const explicit = anchor.matches('[rel~="next"],.next,.nextpostslink,.next a')
                 || /^(?:next(?: page)?|下一[页頁]|下页|次へ|›|→|>)$/i.test(label);
-            if (!explicit && text !== String(number)) continue;
+            if (!explicit && (text !== String(number) || anchor.closest('aside'))) continue;
             if (anchor.closest('.jmk-ui,.disabled,[aria-disabled="true"]')) continue;
             const url = resultUrl(anchor.getAttribute('href'), current);
             if (!url) continue;
@@ -271,7 +302,13 @@
             if (target.origin !== location.origin || isDetailPath(target.pathname)
                 || (target.pathname === current.pathname && target.search === current.search)) continue;
             if (explicit) return target.href;
-            if (pageNumber(target) === number) numbered = target.href;
+            if (pageNumber(target) === number) {
+                const inPager = Boolean(anchor.closest(PAGER_SELECTOR));
+                if (inPager || !numberedInPager) {
+                    numbered = target.href;
+                    numberedInPager = inPager;
+                }
+            }
         }
         return numbered;
     }
@@ -290,11 +327,13 @@
         const groups = new Map();
         const matches = new Map();
         let best = new Map();
+        const sampleClasses = sample ? [...sample.classList].filter((name) => !name.startsWith('jmk-')) : [];
         for (const [node, path] of paths) {
             if (!path) continue;
             const parent = node.parentElement;
-            if (sample && node.tagName === sample.tagName && parent.tagName === sample.parentElement.tagName
-                && [...sample.classList].every((name) => node.classList.contains(name))) matches.set(path, node);
+            if (sample && parent && sample.parentElement && node.tagName === sample.tagName
+                && parent.tagName === sample.parentElement.tagName
+                && sampleClasses.every((name) => node.classList.contains(name))) matches.set(path, node);
             if (paths.get(parent) !== '') continue;
             if (!groups.has(parent)) groups.set(parent, new Map());
             const cards = groups.get(parent);
@@ -325,8 +364,12 @@
                 else node.removeAttribute('href');
             }
             if (node.matches('img')) {
-                const src = resultUrl(node.dataset.src || node.dataset.original || node.getAttribute('src'), url);
-                if (src) node.src = src;
+                const lazy = node.dataset.src || node.dataset.original;
+                const src = resultUrl(lazy || node.getAttribute('src'), url);
+                if (src) {
+                    node.src = src;
+                    if (lazy && /^\s*data:/i.test(node.getAttribute('srcset') || '')) node.removeAttribute('srcset');
+                }
                 node.loading = 'lazy';
             }
         }
@@ -371,7 +414,8 @@
         const date = /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})$/i;
         const duration = /^\d{1,3}:\d{2}(?::\d{2})?$/;
         const parts = [...new Set([anchor, card].filter(Boolean).flatMap((root) =>
-            [...root.querySelectorAll('time,[datetime],span,p,small,div')]))].filter((part) => part.getClientRects().length);
+            [...root.querySelectorAll('time,[datetime],span,p,small,div')]))]
+            .filter((part) => !part.closest('.jmk-ui') && part.getClientRects().length);
         return parts.find((part) => part.matches('time[datetime],time') ||
             (!part.childElementCount && date.test(part.textContent.trim())))
             || parts.find((part) => !part.childElementCount && duration.test(part.textContent.trim()));
@@ -380,7 +424,7 @@
     function supjavCardTime(card) {
         const date = /(?:\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}|\d{1,2}\s+[a-z]{3,9}\s+\d{4}|[a-z]{3,9}\s+\d{1,2},?\s+\d{4})/i;
         for (const part of card?.querySelectorAll('time,.post-date,.entry-date,.meta,.post-meta') || []) {
-            if (!date.test(part.textContent) || !part.getClientRects().length) continue;
+            if (part.closest('.jmk-ui') || !date.test(part.textContent) || !part.getClientRects().length) continue;
             const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
             for (let text = walker.nextNode(); text; text = walker.nextNode()) {
                 const match = date.exec(text.data);
@@ -409,21 +453,22 @@
         const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
 
         function place(left, top, metrics) {
-            const { width, height, eyeWidth, eyeHeight, toolbarWidth, toolbarHeight } = metrics;
-            const x = clamp(left, margin, width - eyeWidth - margin);
-            const y = clamp(top, margin, height - eyeHeight - margin);
+            const { width, height, top: minTop, right: minRight, bottom: minBottom, left: minLeft,
+                eyeWidth, eyeHeight, toolbarWidth, toolbarHeight } = metrics;
+            const x = clamp(left, minLeft, width - eyeWidth - minRight);
+            const y = clamp(top, minTop, height - eyeHeight - minBottom);
             eye.style.right = 'auto';
             eye.style.left = `${x}px`;
             eye.style.top = `${y}px`;
             if (toolbarWidth) {
                 const below = y + eyeHeight + gap;
-                const spaceBelow = height - margin - below;
-                const spaceAbove = y - gap - margin;
+                const spaceBelow = height - minBottom - below;
+                const spaceAbove = y - gap - minTop;
                 const opensBelow = toolbarHeight <= spaceBelow || spaceBelow >= spaceAbove;
                 const maxHeight = Math.max(0, opensBelow ? spaceBelow : spaceAbove);
                 const panelTop = opensBelow ? below : y - gap - Math.min(toolbarHeight, maxHeight);
                 toolbar.style.right = 'auto';
-                toolbar.style.left = `${clamp(x + eyeWidth - toolbarWidth, margin, width - toolbarWidth - margin)}px`;
+                toolbar.style.left = `${clamp(x + eyeWidth - toolbarWidth, minLeft, width - toolbarWidth - minRight)}px`;
                 toolbar.style.top = `${panelTop}px`;
                 toolbar.style.maxHeight = `${maxHeight}px`;
             }
@@ -431,8 +476,15 @@
         }
 
         function measure() {
+            const style = getComputedStyle(eye);
+            const inset = (side) => Math.max(margin, parseFloat(style[side]) || 0);
+            const viewport = window.visualViewport;
+            const height = viewport && Math.abs((viewport.scale || 1) - 1) < 0.01
+                ? Math.min(innerHeight, viewport.height) : innerHeight;
             return {
-                width: innerWidth, height: innerHeight,
+                width: document.documentElement.clientWidth || innerWidth, height,
+                top: inset('scrollMarginTop'), right: inset('scrollMarginRight'),
+                bottom: inset('scrollMarginBottom'), left: inset('scrollMarginLeft'),
                 eyeWidth: eye.offsetWidth, eyeHeight: eye.offsetHeight,
                 toolbarWidth: toolbar.offsetWidth, toolbarHeight: toolbar.scrollHeight,
             };
@@ -450,7 +502,7 @@
             const rect = eye.getBoundingClientRect();
             drag = { id: event.pointerId, startX: event.clientX, startY: event.clientY,
                 left: rect.left, top: rect.top, metrics: measure(), moved: false };
-            eye.setPointerCapture(event.pointerId);
+            try { eye.setPointerCapture(event.pointerId); } catch { /* 指针已释放。 */ }
         });
         eye.addEventListener('pointermove', (event) => {
             if (drag?.id !== event.pointerId) return;
@@ -491,12 +543,14 @@
             event.stopImmediatePropagation();
         }, true);
         window.addEventListener('resize', sync, { passive: true });
+        window.addEventListener('orientationchange', sync, { passive: true });
+        window.visualViewport?.addEventListener('resize', sync, { passive: true });
         return sync;
     }
 
     function sourcePage() {
         addStyle();
-        const selected = new Set(readList(getStore(SELECTION_KEY)));
+        const selected = new Map(readList(getStore(SELECTION_KEY)).map((code) => [codeKey(code), code]));
         const bars = new Map();
         const isJav = SOURCE_HOST === 'javtrailers.com';
         let toolbarOpen = getStore(TOOLBAR_KEY) === 'true';
@@ -511,7 +565,10 @@
         eye.className = 'jmk-ui jmk-eye';
         eye.setAttribute('aria-controls', toolbar.id);
         const selectPage = button('全选本页', () => {
-            for (const { code } of bars.values()) selected.add(code);
+            for (const { code } of bars.values()) {
+                const codeId = codeKey(code);
+                if (!selected.has(codeId)) selected.set(codeId, code);
+            }
             refreshSelection();
         });
         const clear = button('清空', () => {
@@ -521,10 +578,10 @@
         const forum = link('98 堂搜索', FORUM);
         const batch = link('纸鸢搜索', KITE);
         const reex = reexLink([]);
-        for (const action of [forum, batch]) action.setAttribute('role', 'link');
         const count = element('span');
         count.setAttribute('aria-live', 'polite');
         const pageStatus = button('', () => checkBottom(true));
+        pageStatus.className = 'jmk-page-status';
         pageStatus.setAttribute('aria-live', 'polite');
         pageStatus.hidden = true;
         toolbar.append(count, selectPage, clear, forum, batch, reex, pageStatus);
@@ -533,22 +590,32 @@
         let paging;
         let hadSelection = false;
 
+        function setPageStatus(text = '', disabled = false) {
+            const changed = pageStatus.hidden === Boolean(text) || pageStatus.textContent !== text;
+            pageStatus.hidden = !text;
+            pageStatus.disabled = disabled;
+            pageStatus.textContent = text;
+            pageStatus.title = text;
+            if (changed) syncEyePosition();
+        }
+
         function checkBottom(retry = false) {
-            if (!selected.size || isDetailPath(location.pathname) || paging?.request) return;
+            if (!selected.size || isDetailPath(currentPath()) || paging?.request) return;
             const scroller = document.scrollingElement || document.documentElement;
             if (!retry && scroller.scrollHeight - innerHeight - scrollY > 80) {
-                if (!pageStatus.hidden) pageStatus.hidden = true;
+                if (!pageStatus.hidden) setPageStatus();
                 return;
             }
             if (!retry && !pageStatus.hidden) return;
-            if (!paging || paging.start !== location.href || !paging.last.isConnected) {
+            const startUrl = location.href.split('#')[0];
+            if (!paging || paging.start !== startUrl || !paging.last.isConnected) {
                 const next = nextPage(document);
                 if (!next) return;
                 const cards = listCards(document);
                 const last = [...cards.values()].at(-1);
                 if (!last) return;
-                paging = { start: location.href, last, next, seen: new Set(cards.keys()),
-                    visited: new Set([location.href.split('#')[0]]) };
+                paging = { start: startUrl, last, next, seen: new Set(cards.keys()),
+                    visited: new Set([startUrl]) };
             }
             if (paging.next && !paging.visited.has(paging.next)) appendPage(paging);
         }
@@ -557,16 +624,24 @@
             const controller = new AbortController();
             state.request = controller;
             const timeout = setTimeout(() => controller.abort(), 20000);
-            pageStatus.hidden = false;
-            pageStatus.disabled = true;
-            pageStatus.textContent = '正在加载下一页…';
+            setPageStatus('正在加载下一页…', true);
             try {
                 const response = await fetch(state.next, { signal: controller.signal, mode: 'same-origin' });
                 if (!response.ok) throw new Error('HTTP ' + response.status);
                 const html = await response.text();
-                if (controller.signal.aborted || !selected.size) return;
-                pageStatus.hidden = true;
-                if (location.href !== state.start || !state.last.isConnected) return;
+                if (state.request !== controller || !selected.size) return;
+                if (controller.signal.aborted) throw new Error('加载超时');
+                setPageStatus();
+                const finalUrl = (response.url || state.next).split('#')[0];
+                if (location.href.split('#')[0] !== state.start || !state.last.isConnected) {
+                    if (paging === state) paging = undefined;
+                    return;
+                }
+                if (finalUrl !== state.next && state.visited.has(finalUrl)) {
+                    state.visited.add(state.next);
+                    state.next = undefined;
+                    return;
+                }
                 const doc = new DOMParser().parseFromString(html, 'text/html');
                 preparePage(doc, response.url || state.next);
                 const cards = listCards(doc, state.last);
@@ -578,6 +653,7 @@
                     additions.push(card);
                 }
                 state.visited.add(state.next);
+                state.visited.add(finalUrl);
                 state.next = nextPage(doc);
                 if (additions.length) {
                     // 页脚可能被浏览器选作滚动锚点，避免追加后直接跳过新内容。
@@ -596,9 +672,7 @@
             } catch (error) {
                 if (state.request === controller) {
                     console.warn('[纸鸢] 加载下一页失败', error);
-                    pageStatus.hidden = false;
-                    pageStatus.disabled = false;
-                    pageStatus.textContent = '重试加载下一页';
+                    setPageStatus('重试加载下一页', false);
                 }
             } finally {
                 clearTimeout(timeout);
@@ -624,18 +698,19 @@
         }
 
         function refreshSelection() {
-            const changedList = paging && (paging.start !== location.href || !paging.last.isConnected);
+            const changedList = paging && (paging.start !== location.href.split('#')[0] || !paging.last.isConnected);
             if (paging && (!selected.size || changedList)) {
                 paging.request?.abort();
                 paging.request = null;
-                pageStatus.hidden = true;
+                setPageStatus();
                 if (changedList) paging = undefined;
             }
             if (selected.size && !hadSelection) checkBottom();
             hadSelection = !!selected.size;
             count.textContent = `已选 ${selected.size} 个`;
             clear.disabled = !selected.size;
-            const codes = [...selected];
+            selectPage.disabled = !bars.size || [...bars.values()].every(({ code }) => selected.has(codeKey(code)));
+            const codes = [...selected.values()];
             setSearchAction(forum, codes.length === 1 ? forumSearch(codes[0]) : '');
             const url = new URL(KITE);
             url.hash = `${BATCH_HASH}${encodeURIComponent(JSON.stringify(codes))}`;
@@ -643,7 +718,7 @@
             updateReexLink(reex, codes);
             updateToolbarVisibility();
             setStore(SELECTION_KEY, codes);
-            for (const { code, checkbox } of bars.values()) checkbox.checked = selected.has(code);
+            for (const { code, checkbox } of bars.values()) checkbox.checked = selected.has(codeKey(code));
         }
 
         function bindJavSearch(anchor, title, code) {
@@ -656,9 +731,13 @@
                 .find((part) => singleCode(part.textContent) === code) || title || anchor;
             originalCode.setAttribute('aria-expanded', 'false');
             originalCode.classList.add('jmk-code-trigger');
-            if (!originalCode.matches('a,button,[tabindex]')) originalCode.tabIndex = 0;
+            const addedTabIndex = !originalCode.matches('a,button,[tabindex]');
+            if (addedTabIndex) originalCode.tabIndex = 0;
             menu.className = 'jmk-ui jmk-code-menu';
-            menu.addEventListener('click', (event) => event.stopPropagation());
+            menu.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (event.target.closest('a[href]')) currentMenu?.();
+            });
             document.body.append(menu);
 
             function toggleMenu(event) {
@@ -670,9 +749,12 @@
                     menu.hidden = false;
                     originalCode.setAttribute('aria-expanded', 'true');
                     const rect = originalCode.getBoundingClientRect();
-                    menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
-                    menu.style.top = `${rect.bottom + menu.offsetHeight + 4 < window.innerHeight
-                        ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
+                    const viewWidth = document.documentElement.clientWidth || window.innerWidth;
+                    const viewHeight = window.innerHeight;
+                    menu.style.left = `${Math.max(8, Math.min(rect.left, viewWidth - menu.offsetWidth - 8))}px`;
+                    const top = rect.bottom + menu.offsetHeight + 4 <= viewHeight - 8
+                        ? rect.bottom + 4 : rect.top - menu.offsetHeight - 4;
+                    menu.style.top = `${Math.max(8, Math.min(top, viewHeight - menu.offsetHeight - 8))}px`;
                     currentMenu = () => {
                         menu.hidden = true;
                         originalCode.setAttribute('aria-expanded', 'false');
@@ -686,10 +768,12 @@
             originalCode.addEventListener('click', toggleMenu);
             originalCode.addEventListener('keydown', onKey);
             return () => {
+                if (!menu.hidden) currentMenu?.();
                 originalCode.removeEventListener('click', toggleMenu);
                 originalCode.removeEventListener('keydown', onKey);
                 originalCode.classList.remove('jmk-code-trigger');
                 originalCode.removeAttribute('aria-expanded');
+                if (addedTabIndex) originalCode.removeAttribute('tabindex');
                 menu.remove();
             };
         }
@@ -700,12 +784,20 @@
             checkbox.type = 'checkbox';
             checkbox.setAttribute('aria-label', `选中 ${code}`);
             checkbox.addEventListener('change', () => {
-                if (checkbox.checked) selected.add(code);
-                else selected.delete(code);
+                const codeId = codeKey(code);
+                if (checkbox.checked) selected.set(codeId, code);
+                else selected.delete(codeId);
                 refreshSelection();
             });
             bar.append(checkbox);
-            bar.addEventListener('click', (event) => event.stopPropagation());
+            bar.addEventListener('click', (event) => {
+                event.stopPropagation();
+                currentMenu?.();
+                if (event.target === bar) {
+                    event.preventDefault();
+                    checkbox.click();
+                }
+            });
             const time = isJav ? javCardTime(anchor, card) : supjavCardTime(card);
             const placement = time || card || anchor;
             let restorePosition;
@@ -767,7 +859,7 @@
             }
 
             // 详情页可能只有标题，没有链接回当前页面。
-            const detailPath = location.pathname;
+            const detailPath = currentPath();
             const detailTitle = document.querySelector('main h1,.entry-title,h1');
             const detailCode = isDetailPath(detailPath) && (codesIn(detailTitle?.textContent)[0] || codesIn(document.title)[0]);
             if (detailTitle && detailCode && !bars.has(detailPath)) mount(detailTitle, detailTitle, detailTitle.parentElement, detailCode, detailPath);
@@ -785,6 +877,15 @@
             currentMenu?.();
             checkBottom();
         }, { passive: true });
+        window.addEventListener('resize', () => currentMenu?.(), { passive: true });
+        window.addEventListener('pageshow', (event) => {
+            if (!event.persisted) return;
+            selected.clear();
+            for (const code of readList(getStore(SELECTION_KEY))) selected.set(codeKey(code), code);
+            toolbarOpen = getStore(TOOLBAR_KEY) === 'true';
+            hadSelection = !!selected.size;
+            refreshSelection();
+        });
         document.addEventListener('keydown', (event) => { if (event.key === 'Escape') currentMenu?.(); });
         scan();
     }
@@ -792,28 +893,37 @@
     function submitForumSearch() {
         const code = singleCode(hashValue(FORUM_HASH));
         if (!code) return;
-        const form = Array.from(document.forms).find((candidate) => {
-            const action = new URL(candidate.action, location.href);
-            return action.origin === location.origin && action.pathname === '/search.php'
-                && candidate.elements.namedItem('srchtxt');
-        });
-        if (!form) {
+        const candidates = [];
+        for (const candidate of document.forms) {
+            const input = candidate.querySelector('input[name="srchtxt"],textarea[name="srchtxt"]');
+            if (!input) continue;
+            let action;
+            try { action = new URL(candidate.getAttribute('action') || '', location.href); } catch { continue; }
+            if (action.origin !== location.origin || action.pathname !== '/search.php') continue;
+            const submit = candidate.querySelector('button[name="searchsubmit"],input[type="submit"][name="searchsubmit"]');
+            const score = (submit ? 2 : 0) + (action.searchParams.get('mod') === 'forum' ? 1 : 0);
+            candidates.push({ form: candidate, input, submit, score });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        const target = candidates[0];
+        if (!target) {
             addStyle();
-            const notice = element('aside', `请登录 98堂后，用站内搜索查找 ${code}。`, 'jmk-ui jmk-float');
+            const notice = element('aside', '', 'jmk-ui jmk-float jmk-notice');
             notice.setAttribute('role', 'status');
+            notice.append(element('span', `请登录 98堂后，用站内搜索查找 ${code}。`), button('关闭', () => notice.remove()));
             document.body.append(notice);
             return;
         }
-        form.elements.namedItem('srchtxt').value = code;
-        const submit = form.querySelector('button[name="searchsubmit"],input[type="submit"][name="searchsubmit"]');
-        if (!form.elements.namedItem('searchsubmit')) {
+        const { form, input, submit } = target;
+        input.value = code;
+        if (!form.querySelector('[name="searchsubmit"]')) {
             const marker = element('input');
             marker.type = 'hidden';
             marker.name = 'searchsubmit';
             marker.value = 'yes';
             form.append(marker);
         }
-        history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+        try { history.replaceState(history.state, '', `${location.pathname}${location.search}`); } catch { /* 保持当前地址。 */ }
         if (form.requestSubmit) form.requestSubmit(submit || undefined);
         else if (submit) submit.click();
         else HTMLFormElement.prototype.submit.call(form);
@@ -837,7 +947,7 @@
     function magnetData(value) {
         const uri = String(value || '').trim().replace(/^magnet:/i, 'magnet:');
         if (!/^magnet:\?/i.test(uri) || /[\r\n\u0000]/.test(uri)) return null;
-        const params = new URLSearchParams(uri.slice(uri.indexOf('?') + 1));
+        const params = new URLSearchParams(uri.split('#')[0].slice(uri.indexOf('?') + 1));
         const topics = Array.from(params).filter(([name]) => name.toLowerCase() === 'xt').map(([, topic]) => topic);
         let v2;
         for (const topic of topics) {
@@ -887,7 +997,7 @@
         const store = Object.values(enginesModule).find((item) => typeof item?.getEnabled === 'function');
         if (!api || !store) throw new Error('纸鸢搜索接口已变更，请先使用原站搜索。');
         const engines = [{ key: 'local_db', label: '快速搜索（纸鸢库）' }, ...store.getEnabled().filter(({ config }) =>
-            !config.isExternalEngine && !config.externalLink)];
+            config && !config.isExternalEngine && !config.externalLink)];
         return { api, engines };
     }
 
@@ -952,7 +1062,7 @@
                 try {
                     const response = await api.getDetail({ engineConfig: engine.config, link: source }, options);
                     detail = response?.data?.data ?? response?.data ?? {};
-                    data = magnetData(detail.magnet_link || detail.magnet_url || detail.magnet);
+                    data = magnetData(detail.magnet_link || detail.magnet_url || detail.magnet || detail.magnetLink || detail.magnetUrl);
                 } catch { signal.throwIfAborted(); }
             }
             if (data) matches.push({ ...data, name, metadata: resultMetadata(item, detail, engine) });
@@ -988,12 +1098,14 @@
         textarea.style.cssText = 'position:fixed;left:-10000px;top:0;font-size:16px';
         document.body.append(textarea);
         try {
+            textarea.focus({ preventScroll: true });
             textarea.select();
+            textarea.setSelectionRange(0, value.length);
             return document.execCommand('copy');
         } catch { return false; }
         finally {
             textarea.remove();
-            active?.focus({ preventScroll: true });
+            active?.focus?.({ preventScroll: true });
         }
     }
 
@@ -1029,11 +1141,14 @@
         const copy = button('复制磁力', () => copyChosen(false));
         const openApp = link('打开 115生活 App', '#', false);
         openApp.addEventListener('click', launch115App);
-        const close = button('关闭', () => {
+        function closePanel(clearHash = true) {
             controller?.abort();
             panel.remove();
-            history.replaceState(history.state, '', location.pathname + location.search);
-        });
+            if (clearHash) {
+                try { history.replaceState(history.state, '', location.pathname + location.search); } catch { /* 保持当前地址。 */ }
+            }
+        }
+        const close = button('关闭', () => closePanel(true));
         tools.append(start, stop, reexLink(codes), all, none, copy, openApp, nativeLink, close);
         panel.append(element('h2', '纸鸢批量磁力'), status, enginePicker, tools, selection, manual, results);
         document.body.append(panel);
@@ -1071,10 +1186,8 @@
         function update() {
             all.disabled = !items.size || chosen.size === items.size;
             for (const control of [none, copy]) control.disabled = !chosen.size;
-            openApp.setAttribute('aria-disabled', String(!chosen.size));
-            openApp.tabIndex = chosen.size ? 0 : -1;
-            if (chosen.size) openApp.href = '#';
-            else openApp.removeAttribute('href');
+            setSearchAction(openApp, chosen.size ? '#' : '');
+            manual.hidden = true;
             nativeLink.hidden = true;
             selection.textContent = `已选 ${chosen.size} / ${items.size} 条磁力，按哈希去重。`;
         }
@@ -1131,7 +1244,9 @@
             if (!copied) {
                 manual.value = value;
                 manual.hidden = false;
+                manual.focus({ preventScroll: true });
                 manual.select();
+                manual.setSelectionRange(0, value.length);
             }
             selection.textContent = copied ? `已复制 ${links.length} 条，每行一条。` : '请长按下面的文本框，选择全选并复制。';
             if (toApp) {
@@ -1172,7 +1287,7 @@
             ])), fields([['哈希', item.key], ['磁力', item.uri]]));
         }
 
-        function showMatches(group, code, { matches, unresolved, errors }) {
+        function showMatches(group, code, { matches, unresolved, errors }, allFailed = false) {
             let added = 0;
             for (const match of matches) {
                 const sourceKey = `${match.metadata.engine}\n${match.metadata.source || ''}`;
@@ -1191,7 +1306,10 @@
                 checkbox.setAttribute('aria-label', match.name);
                 checkbox.addEventListener('change', () => {
                     if (checkbox.checked) chosen.add(match.key);
-                    else chosen.delete(match.key);
+                    else {
+                        chosen.delete(match.key);
+                        if (!chosen.size) selectIncoming = false;
+                    }
                     update();
                 });
                 const text = element('span');
@@ -1219,7 +1337,9 @@
                 if (selectIncoming) chosen.add(match.key);
                 added++;
             }
-            if (!added) group.append(element('p', matches.length ? '匹配链接已在前面列出。' : '纸鸢已加载的结果中没有可复制的匹配磁力。'));
+            if (!added && (matches.length || !allFailed)) {
+                group.append(element('p', matches.length ? '匹配链接已在前面列出。' : '纸鸢已加载的结果中没有可复制的匹配磁力。'));
+            }
             if (unresolved) group.append(element('p', `${unresolved} 条匹配结果未能读取链接。`));
             for (const error of errors) group.append(element('p', error));
             group.append(link(`在纸鸢查看 ${code}`, kiteSearch(code)));
@@ -1249,8 +1369,9 @@
                     group.append(element('h3', code));
                     try {
                         const found = await searchKite(client.api, engines, code, signal);
-                        if (found.errors.length === engines.length) failed++;
-                        showMatches(group, code, found);
+                        const allFailed = found.errors.length === engines.length;
+                        if (allFailed) failed++;
+                        showMatches(group, code, found, allFailed);
                     } catch (error) {
                         if (signal.aborted) throw error;
                         failed++;
@@ -1281,12 +1402,19 @@
         }).catch((error) => {
             status.textContent = error.message || '引擎读取失败，请刷新后重试。';
         });
+        return closePanel;
     }
 
     if (SOURCE_HOST === 'magnet.kiteyuan.info') {
-        const candidates = readList(hashValue(BATCH_HASH));
-        const codes = uniqueCodes(candidates);
-        if (codes.length) batchPage(codes);
+        let closeBatch;
+        const openBatch = () => {
+            const codes = uniqueCodes(readList(hashValue(BATCH_HASH)));
+            if (!codes.length) return;
+            closeBatch?.(false);
+            closeBatch = batchPage(codes);
+        };
+        openBatch();
+        window.addEventListener('hashchange', openBatch);
     } else if (/(^|\.)sehuatang\.org$/.test(SOURCE_HOST)) {
         submitForumSearch();
     } else if (SOURCE_HOST === 'javtrailers.com' || SOURCE_HOST === 'supjav.com') {
