@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.105
+// @version      1.2.7.106
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -10912,7 +10912,7 @@
         "blockingResolved", "isOnlyShowMoney", "blockingIndex", "menuButtonIsVisible",
         "bgsh_theme", "bgsh_previewSize", "bgsh_filter_group", "bgsh_filter_individual", "bgsh_filter_collapsed",
         FOLLOW_AUTHOR_GROUPS_KEY, FOLLOW_AUTHOR_CUSTOM_GROUPS_KEY, FOLLOWED_AUTHOR_SEEN_KEY,
-        "bgshFollowAuthorsSortByUpdate", "bgshFollowAuthorExpandedGroups",
+        "bgshFollowAuthorsSortByUpdate", "bgshFollowAuthorExpandedGroups", "bgshFollowPostsHideNoImage",
         SEARCH_SETTINGS_BACKUP_KEY, "_98enhanced_filter_presets_v1",
         "_98enhanced_read_mark_mode_v1", "_98enhanced_read_topics_v1",
         // 📤 115推送（内嵌模块使用裸键存储，需显式纳入备份）
@@ -11810,6 +11810,7 @@
         GM_deleteValue(FOLLOW_AUTHOR_CUSTOM_GROUPS_KEY);
         GM_deleteValue("bgshFollowAuthorExpandedGroups");
         GM_deleteValue("bgshAuthorHideNoImage");
+        GM_deleteValue("bgshFollowPostsHideNoImage");
         GM_deleteValue("bgshMenuButtonPosition");
 
         // 内嵌搜索加强版使用独立存储，一并还原其默认值
@@ -14015,18 +14016,52 @@ const showingFollowedAuthorPosts = (() => {
         .s98-result-list>.s98-result h3 a{white-space:normal!important;overflow-wrap:anywhere}
         .s98-result.s98-read-strike h3 a{text-decoration:line-through!important;opacity:.72}
         .s98-result.s98-read-highlight h3 a{background:#fff0a8!important;color:#654b00!important;border-radius:3px;padding:0 2px}
-        body.bgsh-follow-posts-body{margin:0;padding:0;min-width:0;min-height:100vh;min-height:100dvh;background:#f6f8fa}
-        .bgsh-follow-posts-page{width:100%;max-width:1920px;margin:0 auto;padding:clamp(12px,3vw,28px)}
-        .bgsh-follow-posts-page h1{margin:0;font:700 22px/1.4 system-ui,sans-serif}
-        .bgsh-follow-posts-page .s98-result{background:var(--s98-bg)}
-        .bgsh-follow-posts-page .s98-result h3{margin:0;font:600 16px/1.5 system-ui,sans-serif}
-        .bgsh-follow-posts-page .s98-result p{margin:4px 0 0}
-        .bgsh-follow-posts-page .s98-manual-preview{margin-top:8px}
-        [data-bgsh-theme="dark"] .bgsh-follow-posts-body{background:#171c21}
-        [data-bgsh-theme="dark"] .bgsh-follow-posts-page{--s98-bg:#20272f;--s98-border:#495561;--s98-text:#e4e9ee}
-        [data-bgsh-theme="dark"] .bgsh-follow-posts-page :is(.s98-status,.s98-inline){color:#bbc8d5}
-        [data-bgsh-theme="dark"] .bgsh-follow-posts-page a{color:#9dcbff}
-        [data-bgsh-theme="dark"] .bgsh-follow-posts-page :is(.s98-row > button,.s98-manual-preview,.s98-inline > button){background:#303b46;color:#e4e9ee}
+        body.bgsh-follow-posts-body{margin:0!important;padding:0!important;width:auto!important;max-width:none!important;min-width:0!important;min-height:100vh;min-height:100dvh;background:#f3f5f8!important;overflow-x:clip}
+        .bgsh-follow-posts-page{--s98-bg:#fff;--s98-border:#dce3ec;--s98-text:#1d2833;--bgsh-fp-muted:#5c6d7e;--bgsh-fp-divider:#e6ebf1;--bgsh-fp-surface-soft:#f5f7fa;--bgsh-fp-accent:#1d68c4;--bgsh-fp-accent-hover:#1554a3;--bgsh-fp-accent-soft:#eaf3ff;--bgsh-fp-accent-text:#1453a0;--bgsh-fp-accent-border:#9fc3f2;--bgsh-fp-board-bg:#eef2f6;--bgsh-fp-board-text:#4a5b6c;--bgsh-fp-title:#16212c;--bgsh-fp-title-visited:#667788;--bgsh-fp-warn:#9a5800;--bgsh-fp-shadow:0 1px 2px rgba(15,23,42,.05);width:100%;max-width:1680px;margin:0 auto;padding:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+        .bgsh-follow-posts-page .bgsh-fp-header{background:var(--s98-bg);border:1px solid var(--s98-border);border-radius:14px;padding:12px 14px;margin:0 0 12px;box-shadow:var(--bgsh-fp-shadow)}
+        .bgsh-follow-posts-page .bgsh-fp-head-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+        .bgsh-follow-posts-page h1{margin:0;min-width:0;font:700 18px/1.35 system-ui,"Microsoft YaHei",sans-serif;color:var(--s98-text);overflow-wrap:anywhere}
+        .bgsh-follow-posts-page .bgsh-fp-nav{display:flex;align-items:center;gap:6px;flex-shrink:0}
+        .bgsh-follow-posts-page .bgsh-fp-btn,.bgsh-follow-posts-page .bgsh-fp-toggle,.bgsh-follow-posts-page .bgsh-fp-select{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:34px;margin:0;padding:5px 11px;border:1px solid var(--s98-border);border-radius:9px;background:var(--bgsh-fp-surface-soft);color:var(--s98-text);font:500 13px/1.25 system-ui,"Microsoft YaHei",sans-serif;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+        .bgsh-follow-posts-page .bgsh-fp-btn:hover,.bgsh-follow-posts-page .bgsh-fp-toggle:hover,.bgsh-follow-posts-page .bgsh-fp-select:hover{border-color:var(--bgsh-fp-accent-border);background:var(--bgsh-fp-accent-soft);color:var(--bgsh-fp-accent-text)}
+        .bgsh-follow-posts-page .bgsh-fp-btn.is-primary{background:var(--bgsh-fp-accent);border-color:var(--bgsh-fp-accent);color:#fff}
+        .bgsh-follow-posts-page .bgsh-fp-btn.is-primary:hover{background:var(--bgsh-fp-accent-hover);border-color:var(--bgsh-fp-accent-hover);color:#fff}
+        .bgsh-follow-posts-page .bgsh-fp-toggle{border-radius:999px;padding:5px 12px}
+        .bgsh-follow-posts-page .bgsh-fp-toggle.is-active{background:var(--bgsh-fp-accent-soft);border-color:var(--bgsh-fp-accent);color:var(--bgsh-fp-accent-text);font-weight:600}
+        .bgsh-follow-posts-page .bgsh-fp-toggle-mark{display:inline-grid;place-items:center;width:15px;height:15px;border-radius:50%;border:1.5px solid currentColor;font-size:10px;line-height:1;flex-shrink:0}
+        .bgsh-follow-posts-page .bgsh-fp-toggle.is-active .bgsh-fp-toggle-mark{background:var(--bgsh-fp-accent);border-color:var(--bgsh-fp-accent);color:#fff}
+        .bgsh-follow-posts-page .bgsh-fp-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--bgsh-fp-accent);color:#fff;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+        .bgsh-follow-posts-page .bgsh-fp-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--bgsh-fp-divider)}
+        .bgsh-follow-posts-page .bgsh-fp-select{display:inline-block;max-width:min(220px,100%);min-width:0;padding:5px 10px;overflow:hidden;text-overflow:ellipsis;text-align:left}
+        .bgsh-follow-posts-page select option{background:var(--s98-bg);color:var(--s98-text)}
+        .bgsh-follow-posts-page .bgsh-fp-status{margin:8px 0 0;font-size:12.5px;line-height:1.45;color:var(--bgsh-fp-muted);overflow-wrap:anywhere}
+        .bgsh-follow-posts-page .bgsh-fp-status.is-warn{color:var(--bgsh-fp-warn)}
+        .bgsh-follow-posts-page .s98-results.s98-result-list{gap:12px}
+        .bgsh-follow-posts-page .s98-results.s98-result-list[hidden],.bgsh-follow-posts-page .s98-result-list>.s98-result[hidden]{display:none!important}
+        .bgsh-follow-posts-page .s98-result-list>.s98-result.bgsh-fp-card{background:var(--s98-bg);border:1px solid var(--s98-border);border-radius:12px;padding:12px 13px!important;box-shadow:var(--bgsh-fp-shadow)}
+        .bgsh-follow-posts-page .bgsh-fp-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 7px;min-width:0}
+        .bgsh-follow-posts-page .bgsh-fp-author{display:inline-flex;align-items:center;min-height:24px;max-width:100%;margin:0;padding:2px 9px;border:1px solid var(--bgsh-fp-accent-border);border-radius:999px;background:var(--bgsh-fp-accent-soft);color:var(--bgsh-fp-accent-text);font:600 12px/1.3 system-ui,"Microsoft YaHei",sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+        .bgsh-follow-posts-page .bgsh-fp-author.is-active{background:var(--bgsh-fp-accent);border-color:var(--bgsh-fp-accent);color:#fff}
+        .bgsh-follow-posts-page .bgsh-fp-board{display:inline-flex;align-items:center;min-height:24px;max-width:100%;padding:2px 8px;border-radius:999px;background:var(--bgsh-fp-board-bg);color:var(--bgsh-fp-board-text);font-size:11.5px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .bgsh-follow-posts-page .bgsh-fp-time{margin-left:auto;color:var(--bgsh-fp-muted);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+        .bgsh-follow-posts-page .bgsh-fp-title{margin:0;font:600 15.5px/1.45 system-ui,"Microsoft YaHei",sans-serif}
+        .bgsh-follow-posts-page .bgsh-fp-title a{color:var(--bgsh-fp-title);text-decoration:none}
+        .bgsh-follow-posts-page .bgsh-fp-title a:hover{color:var(--bgsh-fp-accent);text-decoration:underline}
+        .bgsh-follow-posts-page .bgsh-fp-title a:visited{color:var(--bgsh-fp-title-visited)}
+        .bgsh-follow-posts-page .s98-manual-preview{margin-top:9px;min-height:32px;padding:4px 10px;border-radius:8px;background:var(--bgsh-fp-surface-soft);border-color:var(--s98-border);color:var(--s98-text);font-size:12.5px}
+        .bgsh-follow-posts-page .s98-result-list>.s98-result.bgsh-fp-card>.s98-inline{border-left:0;padding:0;margin:9px 0 0;color:var(--bgsh-fp-muted);font-size:12.5px}
+        .bgsh-follow-posts-page .s98-thumbs img{border-radius:6px!important}
+        .bgsh-follow-posts-page .bgsh-fp-inline-note{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;padding:5px 9px;border-radius:8px;background:var(--bgsh-fp-surface-soft);color:var(--bgsh-fp-muted);font-size:12px}
+        .bgsh-follow-posts-page .bgsh-fp-inline-retry{min-height:24px;padding:2px 8px;border:1px solid var(--s98-border);border-radius:6px;background:var(--s98-bg);color:var(--s98-text);font-size:12px}
+        .bgsh-follow-posts-page .bgsh-fp-empty{display:grid;justify-items:center;gap:10px;padding:32px 16px;text-align:center;background:var(--s98-bg);border:1px solid var(--s98-border);border-radius:14px;color:var(--bgsh-fp-muted);box-shadow:var(--bgsh-fp-shadow)}
+        .bgsh-follow-posts-page .bgsh-fp-empty p{margin:0;font-size:14px;line-height:1.5}
+        .bgsh-follow-posts-page .bgsh-fp-empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+        @media(min-width:720px){.bgsh-follow-posts-page{padding:20px 24px 32px}.bgsh-follow-posts-page .bgsh-fp-header{padding:14px 18px;margin-bottom:16px}.bgsh-follow-posts-page h1{font-size:20px}.bgsh-follow-posts-page .s98-results.s98-result-list{gap:14px}.bgsh-follow-posts-page .s98-result-list>.s98-result.bgsh-fp-card{padding:14px 16px!important}}
+        @media(max-width:420px){.bgsh-follow-posts-page{padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}.bgsh-follow-posts-page .bgsh-fp-header{padding:11px 12px}.bgsh-follow-posts-page .bgsh-fp-btn,.bgsh-follow-posts-page .bgsh-fp-toggle,.bgsh-follow-posts-page .bgsh-fp-select{padding:5px 10px;font-size:12.5px}}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-body{background:#12161c!important}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page{--s98-bg:#1b2129;--s98-border:#2e3844;--s98-text:#e6ecf2;--bgsh-fp-muted:#9aa9b8;--bgsh-fp-divider:#28313d;--bgsh-fp-surface-soft:#232b35;--bgsh-fp-accent:#3b82f6;--bgsh-fp-accent-hover:#2563eb;--bgsh-fp-accent-soft:#1b314c;--bgsh-fp-accent-text:#93c5fd;--bgsh-fp-accent-border:#376194;--bgsh-fp-board-bg:#252e3a;--bgsh-fp-board-text:#b2c0cf;--bgsh-fp-title:#eef3f8;--bgsh-fp-title-visited:#8c9baa;--bgsh-fp-warn:#f6b756;--bgsh-fp-shadow:0 1px 3px rgba(0,0,0,.3)}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page :is(.s98-status,.s98-inline){color:var(--bgsh-fp-muted)}
+        [data-bgsh-theme="dark"] .bgsh-follow-posts-page .s98-inline > button{background:var(--bgsh-fp-surface-soft);color:var(--s98-text)}
         .s98-history-list{max-height:60vh;overflow:auto}
         .s98-history-entry{align-items:flex-start;border-bottom:1px solid var(--s98-border);padding:7px 0}
         .s98 .s98-history-keyword{font-weight:700;max-width:55%;overflow-wrap:anywhere}
@@ -14242,7 +14277,9 @@ const showingFollowedAuthorPosts = (() => {
         const entry = await loadSearchThreadPreview(url, options);
         const working = getWorkingPreviewUrls(entry);
         if (working.length) return working;
-        throw new Error(entry.imgs.length ? '预览图片暂时无法加载' : '正文没有可预览图片，可打开原帖查看');
+        const error = new Error(entry.imgs.length ? '预览图片暂时无法加载' : '正文没有可预览图片，可打开原帖查看');
+        error.noImage = !entry.imgs.length;
+        throw error;
     }
     async function openPreview(record, forceReload = false) {
         const modal = dialog('图片预览', true);
@@ -14360,16 +14397,37 @@ const showingFollowedAuthorPosts = (() => {
                 thumbs.append(b);
             }
             panel.replaceChildren(thumbs); record.previewReady = true;
+            record.imageState = 'yes';
+            record.onImageStateChange?.(record);
             requestAnimationFrame(() => { if (thumbs.isConnected) syncPreviewBoxSize(thumbs, getPreviewSize()); });
         } catch (error) {
             if (record.nodeVersion !== version || !panel.isConnected) return;
             if (error.code === 'S98_PREVIEW_CANCELLED' || !isNeeded()) { record.previewAttempted = false; panel.replaceChildren(); return; }
-            panel.replaceChildren(el('span', {}, `${error.message} `), button('重试预览', () => inlinePreview(record, true)));
+            if (error.noImage) {
+                record.imageState = 'no';
+                record.onImageStateChange?.(record);
+                if (record.item?.classList.contains('bgsh-fp-card')) {
+                    const note = el('span', { class: 'bgsh-fp-inline-note' }, '无图片预览');
+                    note.append(button('重试', () => inlinePreview(record, true), { class: 'bgsh-fp-inline-retry' }));
+                    panel.replaceChildren(note);
+                } else {
+                    panel.replaceChildren(el('span', {}, `${error.message} `), button('重试预览', () => inlinePreview(record, true)));
+                }
+            } else {
+                if (record.item?.classList.contains('bgsh-fp-card')) {
+                    const note = el('span', { class: 'bgsh-fp-inline-note' }, error.message);
+                    note.append(button('重试', () => inlinePreview(record, true), { class: 'bgsh-fp-inline-retry' }));
+                    panel.replaceChildren(note);
+                } else {
+                    panel.replaceChildren(el('span', {}, `${error.message} `), button('重试预览', () => inlinePreview(record, true)));
+                }
+            }
             // 等待用户重试，避免 IntersectionObserver 对失败请求反复触发。
         } finally {
             if (record.nodeVersion === version) {
                 record.loading = false;
                 panel.hidden = settings.previewMode === 'manual';
+                record.onImageStateChange?.(record);
                 if (!record.previewAttempted && settings.previewMode !== 'manual') observePreviews();
             }
         }
@@ -14449,20 +14507,48 @@ const showingFollowedAuthorPosts = (() => {
         record.loading = false; record.previewReady = false; record.previewAttempted = false;
     }
 
+    const FOLLOW_POSTS_HIDE_NO_IMAGE_KEY = 'bgshFollowPostsHideNoImage';
+
     function showFollowedAuthorPostsPage() {
         const mobile = isMobileForumLayout() ? '2' : new URLSearchParams(location.search).get('mobile');
         const forum = new URL('/forum.php', location.href);
         if (mobile) forum.searchParams.set('mobile', mobile);
         const title = '关注作者的今日更新';
+        let hideNoImage = Boolean(GM_getValue(FOLLOW_POSTS_HIDE_NO_IMAGE_KEY, false));
+        let selectedAuthor = '';
+        let loading = false;
+        let loadGeneration = 0;
+        let totalAuthors = 0;
+        let completedAuthors = 0;
+        let failedAuthors = 0;
+
         const page = el('main', { class: 's98 bgsh-follow-posts-page' });
-        const header = el('header', { class: 's98-toolbar' });
-        const actions = el('div', { class: 's98-row' });
-        const status = el('p', { class: 's98-status', role: 'status' });
+        const header = el('header', { class: 'bgsh-fp-header' });
+        const headTop = el('div', { class: 'bgsh-fp-head-top' });
+        const nav = el('div', { class: 'bgsh-fp-nav' });
+        const homeLink = el('a', { class: 'bgsh-fp-btn', href: forum.href }, '← 论坛首页');
+        const refresh = button('刷新', () => load(true), { class: 'bgsh-fp-btn is-primary' });
+        nav.append(homeLink, refresh);
+        headTop.append(el('h1', {}, title), nav);
+
+        const controls = el('div', { class: 'bgsh-fp-controls' });
+        const hideToggleMark = el('span', { class: 'bgsh-fp-toggle-mark', 'aria-hidden': 'true' });
+        const hideToggleLabel = el('span', {}, '隐藏无图片');
+        const hideToggleBadge = el('span', { class: 'bgsh-fp-badge', hidden: '' });
+        const hideToggle = el('button', { type: 'button', class: 'bgsh-fp-toggle', 'aria-pressed': String(hideNoImage) });
+        hideToggle.append(hideToggleMark, hideToggleLabel, hideToggleBadge);
+        const authorSelect = el('select', { class: 'bgsh-fp-select', 'aria-label': '按作者筛选', hidden: '' });
+        controls.append(hideToggle, authorSelect);
+
+        const status = el('p', { class: 'bgsh-fp-status', role: 'status' });
+        header.append(headTop, controls, status);
+
         const list = el('ul', { class: 's98-results s98-result-list', 'aria-label': title });
-        const refresh = button('刷新', () => load(true));
-        actions.append(el('a', { href: forum.href }, '论坛首页'), refresh);
-        header.append(el('h1', {}, title), actions, status);
-        page.append(header, list);
+        const emptyBox = el('section', { class: 'bgsh-fp-empty', hidden: '' });
+        const emptyText = el('p');
+        const emptyActions = el('div', { class: 'bgsh-fp-empty-actions' });
+        emptyBox.append(emptyText, emptyActions);
+        page.append(header, list, emptyBox);
 
         addStyles();
         applyTheme(getTheme());
@@ -14493,65 +14579,258 @@ const showingFollowedAuthorPosts = (() => {
             }
         }
 
+        function syncToggleUI(hiddenNoImageCount) {
+            hideToggle.classList.toggle('is-active', hideNoImage);
+            hideToggle.setAttribute('aria-pressed', String(hideNoImage));
+            hideToggleMark.textContent = hideNoImage ? '✓' : '';
+            hideToggleBadge.hidden = !hideNoImage || !hiddenNoImageCount;
+            hideToggleBadge.textContent = String(hiddenNoImageCount);
+        }
+
+        function refreshAuthorFilter() {
+            const counts = new Map();
+            const latestByAuthor = new Map();
+            for (const record of records.values()) {
+                counts.set(record.author, (counts.get(record.author) || 0) + 1);
+                latestByAuthor.set(record.author, Math.max(latestByAuthor.get(record.author) || 0, record.time || 0));
+            }
+            if (selectedAuthor && !counts.has(selectedAuthor)) selectedAuthor = '';
+            const sortedAuthors = [...counts.keys()].sort((a, b) => (counts.get(b) - counts.get(a)) || ((latestByAuthor.get(b) || 0) - (latestByAuthor.get(a) || 0)));
+            const options = [el('option', { value: '' }, `全部作者 (${records.size})`)];
+            for (const name of sortedAuthors) {
+                options.push(el('option', { value: name }, `${name} (${counts.get(name)})`));
+            }
+            authorSelect.replaceChildren(...options);
+            authorSelect.value = selectedAuthor;
+            authorSelect.hidden = sortedAuthors.length <= 1;
+        }
+
+        function updateStatusAndEmpty(counts) {
+            const { visible, hiddenNoImage, pendingImageCheck } = counts;
+            syncToggleUI(hiddenNoImage);
+            status.classList.toggle('is-warn', !loading && failedAuthors > 0);
+            if (loading) {
+                const parts = [`已读取 ${completedAuthors - failedAuthors}/${totalAuthors} 位作者 · ${records.size} 帖`];
+                if (hideNoImage && hiddenNoImage) parts.push(`已隐藏 ${hiddenNoImage} 个无图帖`);
+                status.textContent = completedAuthors ? parts.join(' · ') : `正在读取 ${totalAuthors} 位作者的今日更新…`;
+            } else if (!totalAuthors) {
+                status.textContent = '暂无关注作者';
+            } else if (!records.size) {
+                status.textContent = (failedAuthors === totalAuthors ? '暂时无法读取今日更新'
+                    : failedAuthors ? '已读取的作者今日暂无新帖' : '关注作者今日暂无新帖') +
+                    (failedAuthors ? ` · ${failedAuthors} 位作者未完整加载，可刷新重试` : '');
+            } else {
+                const filtered = Boolean(selectedAuthor) || (hideNoImage && hiddenNoImage > 0);
+                const parts = [filtered ? `显示 ${visible} / ${records.size} 帖` : `今日更新 ${records.size} 帖`];
+                if (selectedAuthor) parts.push(`作者：${selectedAuthor}`);
+                if (hideNoImage && hiddenNoImage) parts.push(`已隐藏 ${hiddenNoImage} 个无图帖`);
+                if (hideNoImage && pendingImageCheck) parts.push(`检测图片中（剩余 ${pendingImageCheck}）`);
+                if (failedAuthors) parts.push(`${failedAuthors} 位作者未完整加载，可刷新重试`);
+                status.textContent = parts.join(' · ');
+            }
+
+            const showEmpty = !loading && visible === 0;
+            emptyBox.hidden = !showEmpty;
+            list.hidden = showEmpty;
+            if (!showEmpty) return;
+
+            emptyActions.replaceChildren();
+            if (!totalAuthors) {
+                emptyText.textContent = '还没有关注任何作者，可在论坛帖子页点击关注后再来查看。';
+            } else if (!records.size) {
+                emptyText.textContent = failedAuthors === totalAuthors
+                    ? '暂时无法读取关注作者的今日更新，请检查网络或稍后重试。'
+                    : '关注的作者今天还没有发布新帖。';
+                emptyActions.append(button('重新检查', () => load(true), { class: 'bgsh-fp-btn is-primary' }));
+            } else if (hideNoImage && hiddenNoImage > 0) {
+                emptyText.textContent = selectedAuthor
+                    ? `「${selectedAuthor}」今日更新的帖子均无图片。`
+                    : '今日更新的帖子均无图片，已按筛选条件隐藏。';
+                emptyActions.append(button('显示无图片帖子', () => setHideNoImage(false), { class: 'bgsh-fp-btn is-primary' }));
+                if (selectedAuthor) {
+                    emptyActions.append(button('查看全部作者', () => setSelectedAuthor(''), { class: 'bgsh-fp-btn' }));
+                }
+            } else {
+                emptyText.textContent = '当前筛选条件下没有可显示的帖子。';
+                if (selectedAuthor) {
+                    emptyActions.append(button('查看全部作者', () => setSelectedAuthor(''), { class: 'bgsh-fp-btn is-primary' }));
+                }
+            }
+        }
+
+        function applyFollowedFilters({ reveal = false } = {}) {
+            let visible = 0;
+            let hiddenNoImage = 0;
+            let pendingImageCheck = 0;
+            let revealedAny = false;
+            for (const record of records.values()) {
+                if (!record.item) continue;
+                const matchAuthor = !selectedAuthor || record.author === selectedAuthor;
+                const blockedNoImage = matchAuthor && hideNoImage && record.imageState === 'no';
+                if (blockedNoImage) hiddenNoImage++;
+                const shouldHide = !matchAuthor || blockedNoImage;
+                if (record.item.hidden && !shouldHide) revealedAny = true;
+                record.item.hidden = shouldHide;
+                record.authorBtn?.classList.toggle('is-active', Boolean(selectedAuthor && record.author === selectedAuthor));
+                if (!shouldHide) {
+                    visible++;
+                    if (hideNoImage && record.imageState === 'unknown' && (record.probing || record.loading)) pendingImageCheck++;
+                }
+            }
+            updateStatusAndEmpty({ visible, hiddenNoImage, pendingImageCheck });
+            if (reveal || revealedAny) observePreviews();
+        }
+
+        function probeRecordImage(record, { needTime = false } = {}) {
+            if (!record.item?.isConnected || record.probing) return;
+            const gen = loadGeneration;
+            record.probing = true;
+            record.probeAttempted = true;
+            loadSearchThreadPreview(record.url, {
+                needTime: needTime || !record.hasTime,
+                isNeeded: () => gen === loadGeneration && Boolean(record.item?.isConnected) && (needTime || hideNoImage),
+            }).then(entry => {
+                if (gen !== loadGeneration || !record.item?.isConnected) return;
+                record.imageState = entry.imgs.length ? 'yes' : 'no';
+                if (!record.hasTime && entry.time) {
+                    const published = parseForumThreadDate(entry.time, new Date());
+                    if (published && getLocalDateKey(published) === getLocalDateKey(new Date(record.time))) {
+                        record.time = published.getTime();
+                        record.hasTime = true;
+                        renderPostTime(record.timeEl, published, true);
+                        sortPosts();
+                    }
+                }
+                applyFollowedFilters();
+            }).catch(error => {
+                if (error?.code === 'S98_PREVIEW_CANCELLED') record.probeAttempted = false;
+                else debugLog('读取关注帖子详情失败', error);
+            }).finally(() => {
+                record.probing = false;
+                if (gen === loadGeneration) applyFollowedFilters();
+            });
+        }
+
+        function probeMissingImageStates() {
+            if (!hideNoImage) return;
+            for (const record of records.values()) {
+                if (record.imageState !== 'unknown' || record.probing || record.probeAttempted || record.loading || !record.item?.isConnected) continue;
+                if (selectedAuthor && record.author !== selectedAuthor) continue;
+                probeRecordImage(record);
+            }
+            applyFollowedFilters();
+        }
+
+        function setHideNoImage(next) {
+            hideNoImage = Boolean(next);
+            GM_setValue(FOLLOW_POSTS_HIDE_NO_IMAGE_KEY, hideNoImage);
+            applyFollowedFilters({ reveal: !hideNoImage });
+            if (hideNoImage) probeMissingImageStates();
+        }
+
+        function setSelectedAuthor(next) {
+            selectedAuthor = next || '';
+            authorSelect.value = selectedAuthor;
+            applyFollowedFilters({ reveal: true });
+            if (hideNoImage) probeMissingImageStates();
+        }
+
+        hideToggle.addEventListener('click', () => setHideNoImage(!hideNoImage));
+        authorSelect.addEventListener('change', () => setSelectedAuthor(authorSelect.value));
+
         function addPosts(author, posts) {
             for (const post of posts) {
                 const key = `tid:${post.tid}`;
                 if (records.has(key)) continue;
                 const link = getFirstThreadPageUrl(forum, post.tid, mobile);
-                const item = el('li');
-                const heading = el('h3');
-                heading.append(el('a', { href: link.href, target: '_blank', rel: 'noopener noreferrer' }, post.title));
-                const time = el('time');
+                const item = el('li', { class: 'bgsh-fp-card' });
+                const meta = el('div', { class: 'bgsh-fp-meta' });
+                const authorBtn = button(author, () => setSelectedAuthor(selectedAuthor === author ? '' : author), {
+                    class: 'bgsh-fp-author',
+                    title: `按作者「${author}」筛选`,
+                });
+                meta.append(authorBtn);
+                if (post.board) meta.append(el('span', { class: 'bgsh-fp-board' }, post.board));
+                const time = el('time', { class: 'bgsh-fp-time' });
                 renderPostTime(time, new Date(post.time), post.hasTime);
-                const meta = el('p', { class: 's98-status' }, [author, post.board].filter(Boolean).join(' · ') + ' · ');
                 meta.append(time);
-                item.append(heading, meta);
-                const record = { key, url: link.href, time: post.time, tid: post.tid };
+
+                const heading = el('h3', { class: 'bgsh-fp-title' });
+                heading.append(el('a', { href: link.href, target: '_blank', rel: 'noopener noreferrer' }, post.title));
+                item.append(meta, heading);
+
+                const cachedPreview = getCachedThreadPreview(getPreviewTopicKey(link.href));
+                const imageState = cachedPreview && !needsThreadPreviewRefresh(cachedPreview, 5)
+                    ? (cachedPreview.imgs.length ? 'yes' : 'no')
+                    : 'unknown';
+                const record = {
+                    key,
+                    url: link.href,
+                    time: post.time,
+                    hasTime: Boolean(post.hasTime),
+                    tid: post.tid,
+                    author,
+                    board: post.board || '',
+                    timeEl: time,
+                    authorBtn,
+                    imageState,
+                    probing: false,
+                    probeAttempted: false,
+                    onImageStateChange: () => applyFollowedFilters(),
+                };
                 records.set(key, record);
                 mountRecord(record, item, list);
                 if (!post.hasTime) {
-                    loadSearchThreadPreview(record.url, { needTime: true, isNeeded: () => item.isConnected })
-                        .then(entry => {
-                            const published = entry.time && parseForumThreadDate(entry.time, new Date());
-                            if (!published || !item.isConnected || getLocalDateKey(published) !== getLocalDateKey(new Date(post.time))) return;
-                            record.time = published.getTime();
-                            renderPostTime(time, published, true);
-                            sortPosts();
-                        })
-                        .catch(error => debugLog('读取关注帖子发布时间失败', error));
+                    probeRecordImage(record, { needTime: true });
+                } else if (hideNoImage && record.imageState === 'unknown' && (!selectedAuthor || author === selectedAuthor)) {
+                    probeRecordImage(record);
                 }
             }
             sortPosts();
+            refreshAuthorFilter();
+            applyFollowedFilters();
             observePreviews();
         }
 
         async function load(force = false) {
+            if (loading) return;
+            loadGeneration++;
+            const currentGen = loadGeneration;
             const authors = getFollowedAuthors();
             for (const record of records.values()) unmountRecord(record);
             records.clear();
+            totalAuthors = authors.length;
+            completedAuthors = 0;
+            failedAuthors = 0;
+            refreshAuthorFilter();
             if (!authors.length) {
-                status.textContent = '暂无关注作者';
+                loading = false;
+                applyFollowedFilters();
                 return;
             }
+            loading = true;
             refresh.disabled = true;
-            status.textContent = `正在读取 ${authors.length} 位作者的今日更新…`;
-            let completed = 0;
-            let failed = 0;
+            refresh.textContent = '刷新中…';
+            applyFollowedFilters();
             try {
                 await loadFollowedAuthorTodayUpdates(authors, (author, info) => {
-                    completed++;
+                    if (currentGen !== loadGeneration) return;
+                    completedAuthors++;
                     if (info?.posts.length) addPosts(author, info.posts);
-                    if (!info || info.incomplete) failed++;
-                    status.textContent = `已读取 ${completed - failed}/${authors.length} 位作者 · ${records.size} 个帖子`;
+                    if (!info || info.incomplete) failedAuthors++;
+                    applyFollowedFilters();
                 }, force);
-                status.textContent = (records.size ? `今日更新 ${records.size} 个帖子`
-                    : failed === authors.length ? '暂时无法读取今日更新'
-                    : failed ? '已读取的作者今日暂无新帖' : '关注作者今日暂无新帖') +
-                    (failed ? ` · ${failed} 位作者的更新未完整加载，可刷新重试` : '');
             } finally {
-                refresh.disabled = false;
+                if (currentGen === loadGeneration) {
+                    loading = false;
+                    refresh.disabled = false;
+                    refresh.textContent = '刷新';
+                    applyFollowedFilters();
+                    if (hideNoImage) probeMissingImageStates();
+                }
             }
         }
+        syncToggleUI(0);
         void load();
     }
 
