@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.14
+// @version      1.8.15
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -613,7 +613,20 @@
     }
 
     function pageArtistName() {
-        return cleanText(document.querySelector('h1, .artist_name, .page_artist_name'));
+        const path = location.pathname;
+        if (/^\/artist\//i.test(path)) {
+            return cleanText(document.querySelector('.artist_name_hdr, h1, .artist_name, .page_artist_name'));
+        }
+        if (/^\/(?:release|album)\//i.test(path)) {
+            const links = [...document.querySelectorAll('table.album_info a.artist, div.album_title a.artist, [itemprop="byArtist"] a.artist')]
+                .map(cleanText).filter(Boolean);
+            if (links.length) return [...new Set(links)].join(' / ');
+            return cleanText(document.querySelector('.album_title a[href*="/artist/"], table.album_info a[href*="/artist/"]'));
+        }
+        if (/^\/song\//i.test(path)) {
+            return cleanText(document.querySelector('.page_song_header_info_artist a.artist'));
+        }
+        return '';
     }
 
     function releaseKey(href, title) {
@@ -646,8 +659,8 @@
         if (artistLink) artist = cleanText(artistLink);
         if (!artist) {
             const pageName = pageArtistName();
-            // 歌手页本身就是一个歌手，列表条目里不再重复歌手名。
-            artist = pageName && title && !pageName.includes(title) ? pageName : '';
+            // 歌手页 / 专辑页 / 歌曲页本身归属明确，条目未重复列出歌手时回填页面歌手。
+            artist = pageName || '';
         }
 
         const nativeRatings = readItemRatings(item);
@@ -2010,6 +2023,8 @@
 
     const coverScores = new WeakMap();
     const nameLines = new Map();
+    const collapsedNames = new WeakSet();
+    const TRACKLIST_ANCESTOR_SELECTOR = '#tracks, #tracks_mobile, .tracks, .tracklisting, .tracklist_line, .tracklist_title, td, th';
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const marqueePauseMs = 5000;
     let marqueeObserver = null;
@@ -2047,17 +2062,46 @@
         for (const name of nameLines.keys()) updateMarquee(name);
     }
 
+    function shouldPrepareName(name, item) {
+        if (!name || !cleanText(name) || collapsedNames.has(name)) return false;
+        if (item?.matches?.('.track')) return false;
+        if (name.closest(TRACKLIST_ANCESTOR_SELECTOR)) return false;
+        return true;
+    }
+
+    function unprepareName(name, { remember = false } = {}) {
+        const line = nameLines.get(name);
+        if (line) {
+            line.animation?.cancel();
+            nameObserver?.unobserve(name);
+            nameObserver?.unobserve(line.text);
+            marqueeObserver?.unobserve(name);
+            if (line.text.parentElement === name) {
+                line.text.replaceWith(...line.text.childNodes);
+            }
+            nameLines.delete(name);
+        }
+        name.classList.remove('rymtk-name-line');
+        if (remember) collapsedNames.add(name);
+    }
+
     function updateMarquee(name) {
         const line = nameLines.get(name);
         if (!line) return;
-        const width = line.inCenter && marqueeSpeed > 0 && !reducedMotion.matches ? name.clientWidth : 0;
-        const textWidth = width ? line.text.offsetWidth : 0;
-        if (line.width === width && line.textWidth === textWidth && line.speed === marqueeSpeed) return;
-        Object.assign(line, { width, textWidth, speed: marqueeSpeed });
+        const textWidth = line.text.offsetWidth;
+        const containerWidth = name.clientWidth;
+        if (textWidth > 0 && name.offsetHeight > 0 && containerWidth < Math.min(textWidth - 1, 48)) {
+            unprepareName(name, { remember: true });
+            return;
+        }
+        const width = line.inCenter && marqueeSpeed > 0 && !reducedMotion.matches ? containerWidth : 0;
+        const scrollTextWidth = width ? textWidth : 0;
+        if (line.width === width && line.textWidth === scrollTextWidth && line.speed === marqueeSpeed) return;
+        Object.assign(line, { width, textWidth: scrollTextWidth, speed: marqueeSpeed });
         line.animation?.cancel();
         line.animation = null;
-        if (width > 0 && textWidth - width > 1) {
-            const moveMs = (textWidth + width) * 1000 / marqueeSpeed;
+        if (width > 0 && scrollTextWidth - width > 1) {
+            const moveMs = (scrollTextWidth + width) * 1000 / marqueeSpeed;
             const duration = moveMs + marqueePauseMs;
             const pauseStart = moveMs / duration;
             // 滑出左边后立即回到行首，静止 5 秒。
@@ -2070,10 +2114,10 @@
         }
     }
 
-    function prepareName(name) {
-        if (!name || !cleanText(name)) return;
+    function prepareName(name, { item = null, deferMeasure = false } = {}) {
+        if (!shouldPrepareName(name, item)) return false;
         const previous = nameLines.get(name);
-        if (previous?.text.parentElement === name) return;
+        if (previous?.text.parentElement === name) return false;
         if (previous) {
             previous.animation?.cancel();
             nameObserver?.unobserve(previous.text);
@@ -2086,7 +2130,8 @@
         nameObserver?.observe(name);
         nameObserver?.observe(text);
         marqueeObserver?.observe(name);
-        updateMarquee(name);
+        if (!deferMeasure) updateMarquee(name);
+        return true;
     }
 
     function syncCoverScore(item, { rating, ratingsLabel }) {
@@ -2142,6 +2187,7 @@
                 for (const item of genericListItems(list.container, list.sample)) items.add(item);
             }
         }
+        const prepared = [];
         for (const item of items) {
             syncCoverScore(item, readItemRatings(item));
             if (rymListEntry(item)) continue;
@@ -2150,9 +2196,10 @@
                 || genericTitleLink(item);
             const artist = item.querySelector('.page_charts_section_charts_item_credited_links_primary, .component_discography_item_credited_links_primary')
                 || item.querySelector('a[href*="/artist/"]');
-            if (title && !title.querySelector('img')) prepareName(title);
-            if (artist && !title?.contains(artist) && !artist.closest('.disco_subline, .rymtk-disco-action-row')) prepareName(artist);
+            if (title && !title.querySelector('img') && prepareName(title, { item, deferMeasure: true })) prepared.push(title);
+            if (artist && !title?.contains(artist) && !artist.closest('.disco_subline, .rymtk-disco-action-row') && prepareName(artist, { item, deferMeasure: true })) prepared.push(artist);
         }
+        for (const name of prepared) updateMarquee(name);
     }
 
     function syncRow(row) {
@@ -4886,6 +4933,7 @@
             sortRows(ui.sort.value);
             applyFilters({ persist: false });
             if (!state.statusTimer) ui.status.textContent = defaultStatus();
+            domObserver?.takeRecords();
         } finally {
             state.scanning = false;
         }
