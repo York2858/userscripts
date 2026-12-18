@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.19
+// @version      1.8.20
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -27,6 +27,8 @@
         qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg', login: 'https://y.qq.com/n/ryqq_v2/profile' },
     };
     const MUSIC_SEARCH_HASH = '#rymtk-search';
+    const MUSIC_SEARCH_SOURCE_MAX_LENGTH = 2048;
+    const MUSIC_PLATFORM_FAV_MESSAGE = 'rymtk-platform-favourite';
     const MUSIC_IMPORT_HASH = '#rymtk-import=';
     const MUSIC_SYNC_FAV_HASH = '#rymtk-syncfav=';
     const MUSIC_SYNC_FAV_KEY = 'rymtk:music-sync-fav';
@@ -2528,7 +2530,47 @@
         };
     }
 
-    function musicSearchUrl(service, query, kind) {
+    function musicSearchSource(data) {
+        const key = typeof data?.key === 'string' ? data.key.slice(0, 300) : '';
+        const title = plainText(data?.title).slice(0, 200);
+        const artist = plainText(data?.artist).slice(0, 200);
+        return key || title ? { key, title, artist } : null;
+    }
+
+    function encodeMusicSearchSource(source) {
+        if (!source || (!source.key && !source.title)) return '';
+        try {
+            const payload = {
+                v: 1,
+                key: String(source.key || '').slice(0, 300),
+                title: String(source.title || '').slice(0, 200),
+                artist: String(source.artist || '').slice(0, 200),
+            };
+            return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+        } catch {
+            return '';
+        }
+    }
+
+    function readMusicSearchSource() {
+        const prefix = `${MUSIC_SEARCH_HASH}=`;
+        if (!location.hash.startsWith(prefix)) return null;
+        const encoded = location.hash.slice(prefix.length);
+        if (!encoded || encoded.length > MUSIC_SEARCH_SOURCE_MAX_LENGTH || encoded.length % 4 === 1
+            || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+        try {
+            const data = JSON.parse(new TextDecoder().decode(fromBase64Url(encoded)));
+            if (data?.v !== 1) return null;
+            const key = typeof data.key === 'string' ? data.key.slice(0, 300) : '';
+            const title = typeof data.title === 'string' ? plainText(data.title).slice(0, 200) : '';
+            const artist = typeof data.artist === 'string' ? plainText(data.artist).slice(0, 200) : '';
+            return key || title ? { key, title, artist } : null;
+        } catch {
+            return null;
+        }
+    }
+
+    function musicSearchUrl(service, query, kind, source = null) {
         const url = new URL(MUSIC_PROVIDERS[service].endpoint);
         const type = MUSIC_KINDS[kind][service];
         if (service === 'netease') {
@@ -2539,7 +2581,8 @@
             url.searchParams.set('data', JSON.stringify(payload));
         }
         // Via can render the provider's own response in a tab without a cross-origin request.
-        url.hash = MUSIC_SEARCH_HASH;
+        const encoded = encodeMusicSearchSource(source);
+        url.hash = encoded ? `${MUSIC_SEARCH_HASH}=${encoded}` : MUSIC_SEARCH_HASH;
         return url.href;
     }
 
@@ -3203,6 +3246,73 @@
         return 0;
     }
 
+    let platformFavouriteSyncBound = false;
+
+    function platformFavouriteRowKind(row) {
+        const key = String(row?.data?.key || '');
+        return key.startsWith('/release/') && !key.startsWith('/release/song/') ? 'album' : 'song';
+    }
+
+    function findPlatformFavouriteRow(message) {
+        if (!state.rows.length) return null;
+        const key = typeof message.key === 'string' ? message.key : '';
+        const kind = message.kind === 'album' || message.kind === 'song' ? message.kind : '';
+        if (key) {
+            const row = state.rows.find((item) => item.key === key);
+            if (row && (!kind || platformFavouriteRowKind(row) === kind)) return row;
+        }
+        const target = {
+            title: plainText(message.title).slice(0, 200),
+            artist: plainText(message.artist).slice(0, 200),
+        };
+        if (!target.title) return null;
+        const ranked = state.rows
+            .filter((row) => !kind || platformFavouriteRowKind(row) === kind)
+            .map((row, index) => ({ row, index, score: syncFavouriteMatchScore(target, row.data) }))
+            .filter(({ score }) => score >= 90)
+            .sort((a, b) => b.score - a.score || a.index - b.index);
+        return ranked[0]?.row || null;
+    }
+
+    function applyPlatformFavouriteSync(message) {
+        const service = message.service === 'netease' || message.service === 'qq' ? message.service : '';
+        if (!service) return;
+        const row = findPlatformFavouriteRow(message);
+        if (!row) return;
+        const action = message.action === 'unfav' ? 'unfav' : 'fav';
+        const label = formatItemLabel(row.data.artist, row.data.title);
+        const serviceLabel = MUSIC_PROVIDERS[service].label;
+        const has = state.marks.fav.has(row.key);
+        if (action === 'fav' && !has) {
+            state.marks.fav.add(row.key);
+            saveMarks();
+            for (const item of state.actionRows) if (item.key === row.key) syncRow(item);
+            applyFilters({ persist: false });
+        } else if (action === 'unfav' && has) {
+            state.marks.fav.delete(row.key);
+            saveMarks();
+            for (const item of state.actionRows) if (item.key === row.key) syncRow(item);
+            applyFilters({ persist: false });
+        }
+        flash(action === 'fav'
+            ? `已同步：${serviceLabel}已收藏「${label}」，RYM 列表已标记 ★。`
+            : `已同步：${serviceLabel}已取消收藏，RYM 列表已取消 ★「${label}」。`);
+    }
+
+    function bindPlatformFavouriteSync() {
+        if (platformFavouriteSyncBound) return;
+        platformFavouriteSyncBound = true;
+        window.addEventListener('message', (event) => {
+            const data = event.data;
+            if (!data || typeof data !== 'object' || data.v !== 1 || data.type !== MUSIC_PLATFORM_FAV_MESSAGE) return;
+            const service = data.service === 'netease' || data.service === 'qq' ? data.service : '';
+            if (!service) return;
+            const expectedOrigin = new URL(MUSIC_PROVIDERS[service].endpoint).origin;
+            if (event.origin !== expectedOrigin) return;
+            applyPlatformFavouriteSync(data);
+        });
+    }
+
     function showMusicSyncProblem(results, message) {
         const box = element('section', '', 'rymtk-music-sync err');
         box.setAttribute('role', 'status');
@@ -3389,7 +3499,22 @@
     }
     // #endregion
 
-    function musicAccountControls(service, page) {
+    function notifyPlatformFavourite(source, service, kind, item, action = 'fav') {
+        if (!source || !window.opener || kind === 'artist') return false;
+        try {
+            window.opener.postMessage({
+                v: 1, type: MUSIC_PLATFORM_FAV_MESSAGE, service, action, kind,
+                key: source.key || '',
+                title: plainText(item?.title).slice(0, 200),
+                artist: plainText(item?.artist).slice(0, 200),
+            }, '*');
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function musicAccountControls(service, page, source = null) {
         const accountRow = element('footer', '', 'rymtk-music-account');
         const info = element('div', '', 'rymtk-music-account-info');
         const dot = element('span', '', 'rymtk-music-account-dot');
@@ -3479,14 +3604,15 @@
                                 } else {
                                     const linked = Boolean(linkCheck?.checked);
                                     await saveMusicItem(service, kind, item, account.id);
+                                    const synced = notifyPlatformFavourite(source, service, kind, item, 'fav');
                                     if (linked) {
                                         const relay = musicSyncFavouriteUrl(otherService, kind, item, service);
-                                        setAccountStatus(`已在${MUSIC_PROVIDERS[service].label}收藏「${item.title}」，正在前往${MUSIC_PROVIDERS[otherService].label}联动收藏…`, 'ok');
+                                        setAccountStatus(`已在${MUSIC_PROVIDERS[service].label}收藏「${item.title}」${synced ? '并同步 RYM ★' : ''}，正在前往${MUSIC_PROVIDERS[otherService].label}联动收藏…`, 'ok');
                                         message.textContent = status.textContent;
                                         setTimeout(() => location.assign(relay), 300);
                                         return;
                                     }
-                                    setAccountStatus(`平台已接受请求：${label}「${item.title}」。`, 'ok');
+                                    setAccountStatus(`平台已接受请求：${label}「${item.title}」${synced ? '，已同步 RYM 列表 ★' : ''}。`, 'ok');
                                 }
                             } catch (error) {
                                 setAccountStatus(`${error.message} 请先在官网核对，再决定是否重试。`, 'err');
@@ -3553,6 +3679,7 @@
 
     function renderMusicSearchPage(service) {
         const { query, kind: initialKind } = readMusicSearch(service);
+        const source = readMusicSearchSource();
         let items = null;
         try {
             items = musicSearchResults(service, JSON.parse(document.body.textContent), initialKind);
@@ -3608,7 +3735,7 @@
             const kind = selectedKind();
             officialLink.href = officialHref(keyword, kind);
             switchLink.hidden = !keyword;
-            if (keyword) switchLink.href = musicSearchUrl(otherService, keyword, kind);
+            if (keyword) switchLink.href = musicSearchUrl(otherService, keyword, kind, keyword === query ? source : null);
         };
         for (const [value, type] of Object.entries(MUSIC_KINDS)) {
             const tab = element('label', '', 'rymtk-music-type');
@@ -3632,13 +3759,14 @@
         form.addEventListener('submit', (event) => {
             event.preventDefault();
             const keyword = input.value.trim();
-            if (keyword) location.assign(musicSearchUrl(service, keyword, selectedKind()));
+            if (keyword) location.assign(musicSearchUrl(service, keyword, selectedKind(), keyword === query ? source : null));
         });
         syncHeaderLinks();
         head.append(title, form);
         const results = element('div', '', 'rymtk-music-results-body');
         page.append(head, results);
-        const addAccountActions = musicAccountControls(service, page);
+        const addAccountActions = musicAccountControls(service, page, source);
+        if (source) results.append(element('p', `来自 RYM 列表：点「收藏」后会同步把「${source.title || source.key}」标记为 ★。`, 'rymtk-music-sync-hint'));
         if (!items?.length) {
             const empty = element('section', '', 'rymtk-music-empty');
             empty.append(element('p', items ? '没有找到匹配结果，可以换个关键词或切换另一家平台试试。'
@@ -3647,7 +3775,7 @@
             if (!items) emptyActions.append(button('重试搜索', () => location.reload(), 'rymtk-music-primary-action'));
             if (query) {
                 const alt = element('a', `去${MUSIC_PROVIDERS[otherService].label}搜`, items ? 'rymtk-music-primary-action' : 'rymtk-music-chip');
-                alt.href = musicSearchUrl(otherService, query, initialKind);
+                alt.href = musicSearchUrl(otherService, query, initialKind, source);
                 alt.rel = 'noopener noreferrer';
                 emptyActions.append(alt);
             }
@@ -4079,10 +4207,41 @@
     const APPLE_MUSIC_COUNTRY = 'us';
     const APPLE_MUSIC_APP_SCHEME = 'apple-music://';
     const APPLE_MUSIC_APP_TIMEOUT = 5000;
+    const APPLE_MUSIC_CACHE_KEY = 'rymtk:apple-music-links';
+    const APPLE_MUSIC_CACHE_LIMIT = 300;
+    const APPLE_MUSIC_CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
     const appleMusicResolveCache = new Map();
 
     function isAndroidDevice() {
         return /Android/i.test(navigator.userAgent || '');
+    }
+
+    function readAppleMusicCachedLink(cacheKey) {
+        try {
+            const cache = getJSON(APPLE_MUSIC_CACHE_KEY, {});
+            const entry = cache && typeof cache === 'object' && !Array.isArray(cache) ? cache[cacheKey] : null;
+            if (!entry || typeof entry !== 'object') return null;
+            if (!Number.isFinite(entry.at) || Date.now() - entry.at > APPLE_MUSIC_CACHE_TTL) return null;
+            if (typeof entry.web !== 'string' || !entry.web.startsWith(`${APPLE_MUSIC_GEO_ORIGIN}/`)) return null;
+            if (typeof entry.app !== 'string' || !entry.app.startsWith(APPLE_MUSIC_APP_SCHEME)) return null;
+            return { web: entry.web, app: entry.app };
+        } catch {
+            return null;
+        }
+    }
+
+    function writeAppleMusicCachedLink(cacheKey, resolved) {
+        try {
+            const raw = getJSON(APPLE_MUSIC_CACHE_KEY, {});
+            const cache = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+            cache[cacheKey] = { web: resolved.web, app: resolved.app, at: Date.now() };
+            const keys = Object.keys(cache);
+            if (keys.length > APPLE_MUSIC_CACHE_LIMIT) {
+                keys.sort((a, b) => (Number(cache[a]?.at) || 0) - (Number(cache[b]?.at) || 0));
+                for (const key of keys.slice(0, keys.length - APPLE_MUSIC_CACHE_LIMIT)) delete cache[key];
+            }
+            setJSON(APPLE_MUSIC_CACHE_KEY, cache);
+        } catch { /* 缓存失败不影响打开。 */ }
     }
 
     async function appleMusicApi(path, params) {
@@ -4183,6 +4342,12 @@
         if (!target.title) return null;
         const cacheKey = `${kind}|${normalize(target.artist)}|${normalize(target.title)}`;
         if (appleMusicResolveCache.has(cacheKey)) return appleMusicResolveCache.get(cacheKey);
+        const cached = readAppleMusicCachedLink(cacheKey);
+        if (cached) {
+            const hit = Promise.resolve(cached);
+            appleMusicResolveCache.set(cacheKey, hit);
+            return hit;
+        }
         const resolve = (async () => {
             const entity = kind === 'album' ? 'album' : 'song';
             const viewKey = kind === 'album' ? 'collectionViewUrl' : 'trackViewUrl';
@@ -4224,7 +4389,10 @@
             })();
             const found = await fromSearch;
             return found || await fromArtist;
-        })().catch(() => null);
+        })().then((result) => {
+            if (result) writeAppleMusicCachedLink(cacheKey, result);
+            return result;
+        }).catch(() => null);
         if (appleMusicResolveCache.size > 300) appleMusicResolveCache.clear();
         appleMusicResolveCache.set(cacheKey, resolve);
         return resolve;
@@ -4263,6 +4431,11 @@
     function enhanceAppleMusicLink(anchor, data, fallbackUrl) {
         const isRelease = data.key.startsWith('/release/') && !data.key.startsWith('/release/song/');
         const kind = isRelease ? 'album' : 'song';
+        // 解析完成前先指向 App 搜索页并去掉 target：即使马上点击也优先打开 App 而不是跳到网页。
+        anchor.href = `${APPLE_MUSIC_APP_SCHEME}music.apple.com/search`;
+        anchor.removeAttribute('target');
+        anchor.dataset.appleApp = '1';
+        anchor.dataset.appleWeb = fallbackUrl;
         anchor.addEventListener('click', () => {
             if (anchor.dataset.appleApp === '1') armAppleMusicFallback(anchor.dataset.appleWeb || fallbackUrl);
             setTimeout(() => closeMenus(), 0);
@@ -4270,7 +4443,6 @@
         resolveAppleMusicItem(data, kind).then((resolved) => {
             if (!resolved || !anchor.isConnected) return;
             anchor.href = resolved.app;
-            anchor.removeAttribute('target');
             anchor.dataset.appleApp = '1';
             anchor.dataset.appleWeb = resolved.web;
         }).catch(() => {});
@@ -4280,11 +4452,13 @@
         const query = [data.artist, data.title].filter(Boolean).join(' ');
         const encoded = encodeURIComponent(query);
         const isRelease = data.key.startsWith('/release/') && !data.key.startsWith('/release/song/');
+        const kind = isRelease ? 'album' : 'song';
+        const source = musicSearchSource(data);
         const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
         const titlePath = encodeURIComponent(data.title).replace(/%20/g, '+');
         return [
-            [MUSIC_PROVIDERS.netease.label, query && musicSearchUrl('netease', query.slice(0, 200), isRelease ? 'album' : 'song')],
-            [MUSIC_PROVIDERS.qq.label, query && musicSearchUrl('qq', query.slice(0, 200), isRelease ? 'album' : 'song')],
+            [MUSIC_PROVIDERS.netease.label, query && musicSearchUrl('netease', query.slice(0, 200), kind, source)],
+            [MUSIC_PROVIDERS.qq.label, query && musicSearchUrl('qq', query.slice(0, 200), kind, source)],
             ['YouTube', `https://www.youtube.com/results?search_query=${encoded}`],
             ['YouTube Music', `https://music.youtube.com/search?q=${encoded}`],
             ['Spotify', `https://open.spotify.com/search/${encoded}`],
@@ -4304,11 +4478,25 @@
         menu.setAttribute('role', 'menu');
         menu.dataset.anchor = row.key;
         menu.append(element('div', formatItemLabel(data.artist, data.title) || '未命名条目', 'rymtk-menu-label'));
+        const platformSearchLabels = new Set([MUSIC_PROVIDERS.netease.label, MUSIC_PROVIDERS.qq.label]);
         for (const [label, href] of playLinks(data)) {
             const item = linkElement(label, href);
             item.setAttribute('role', 'menuitem');
             if (label === 'Apple Music' && isAndroidDevice()) {
                 enhanceAppleMusicLink(item, data, href);
+            } else if (platformSearchLabels.has(label)) {
+                // 用 window.open 保留 window.opener，搜索页收藏后才能把 ★ 同步回当前 RYM 列表。
+                item.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    let opened = null;
+                    try {
+                        opened = window.open(href, '_blank');
+                    } catch {
+                        opened = null;
+                    }
+                    setTimeout(() => closeMenus(), 0);
+                    if (!opened) location.href = href;
+                });
             } else {
                 item.addEventListener('click', () => closeMenus());
             }
@@ -5499,7 +5687,7 @@
                 '封面下显示 RYM 提供的评分和评分人数。作品名和歌手名超出一行时会滚动，可在面板调整速度，设为 0 可关闭。',
                 '「去广告」会收起 RYM 的广告位和订阅促销横幅，连带空白占位一起隐藏，可在面板里开关。',
                 '导出 CSV / TSV / Markdown / JSON / 纯文本；CSV 带 BOM，Excel 打开中文不乱码。',
-                '每首歌旁有收藏、听过、试听菜单和隐藏按钮；★ 收藏默认同步到已登录的网易云音乐 / QQ 音乐，可在面板关闭「收藏同步到音乐平台」；试听菜单可直接跳到 YouTube、Spotify、Apple Music、Last.fm 等；手机上有 Apple Music App 时优先打开 App 对应页面，否则回退网页版。',
+                '每首歌旁有收藏、听过、试听菜单和隐藏按钮；★ 收藏默认同步到已登录的网易云音乐 / QQ 音乐，可在面板关闭「收藏同步到音乐平台」；从试听菜单打开网易云 / QQ 搜索页后，在搜索页点收藏也会自动把对应条目同步为 ★；试听菜单可直接跳到 YouTube、Spotify、Apple Music、Last.fm 等；手机上有 Apple Music App 时优先打开 App 对应页面，否则回退网页版。',
                 '保存排名快照，下次打开同一榜单时看到排名的涨跌。',
                 'Last.fm 导入：填写用户名和免费 API Key，把 Last.fm 的热门专辑/歌曲、最近播放或喜欢的歌曲匹配到当前榜单，标为已听或收藏（只读取，不写回 Last.fm）。',
                 '「加载更多」会抓取榜单的下一页并接在当前列表后面；RYM 的第 2 页起需要登录，未登录时会提示先登录。',
@@ -5984,6 +6172,7 @@
         mountUI();
         bindKeyboard();
         bindMenus();
+        bindPlatformFavouriteSync();
         syncMarqueeViewport();
         window.addEventListener('resize', syncMarqueeViewport, { passive: true });
         window.visualViewport?.addEventListener('resize', syncMarqueeViewport, { passive: true });
@@ -6022,8 +6211,9 @@
         location.origin === new URL(MUSIC_PROVIDERS[service].endpoint).origin);
     const musicImport = location.hash.startsWith(MUSIC_IMPORT_HASH);
     const musicSyncFavourite = location.hash.startsWith(MUSIC_SYNC_FAV_HASH);
+    const musicSearch = location.hash === MUSIC_SEARCH_HASH || location.hash.startsWith(`${MUSIC_SEARCH_HASH}=`);
     if (musicService && (location.origin + location.pathname !== MUSIC_PROVIDERS[musicService].endpoint
-        || (!musicImport && !musicSyncFavourite && location.hash !== MUSIC_SEARCH_HASH))) return;
+        || (!musicImport && !musicSyncFavourite && !musicSearch))) return;
     const start = musicService ? () => (musicImport ? renderMusicImportPage(musicService) : renderMusicSearchPage(musicService)) : mount;
     if (document.body) start();
     else document.addEventListener('DOMContentLoaded', start, { once: true });
