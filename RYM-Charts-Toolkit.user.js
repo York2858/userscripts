@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.20
+// @version      1.8.21
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -55,8 +55,27 @@
     const MARQUEE_SPEED_KEY = 'rymtk:marquee-speed';
     const SETTINGS_PREFIX = 'rymtk:settings:';
     const DEFAULT_SETTINGS = {
-        query: '', yearFrom: '', yearTo: '', minRating: '', minRatings: '',
+        query: '', yearFrom: '', yearTo: '', minRating: '', minRatings: '', maxRatings: '', minAgeMonths: '', tier: '',
         favOnly: false, hideHeard: false, showHidden: false, compact: false, noAds: true, sort: 'rank',
+    };
+    const LIBRARY_TIERS = {
+        classic: {
+            label: '精选经典库', minRating: '3.8', minRatings: '5000', maxRatings: '', minAgeMonths: '24',
+            hint: '3.80+ 且 5,000+ 人评分，或 3.90+ 且 2,000+ 人评分；发行满 24 个月。修改条件会转为自定义。',
+        },
+        daily: {
+            label: '日常探索库', minRating: '3.6', minRatings: '1000', maxRatings: '', minAgeMonths: '6',
+            hint: '3.60+ 且 1,000+ 人评分；发行满 6 个月（不满 6 个月需 3,000+ 人）。修改条件会转为自定义。',
+        },
+        niche: {
+            label: '小众宝藏库', minRating: '3.75', minRatings: '100', maxRatings: '999', minAgeMonths: '12',
+            hint: '3.75+ 且 100–999 人评分；发行满 12 个月。修改条件会转为自定义。',
+        },
+    };
+    const RELEASE_MONTHS = {
+        jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+        may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8,
+        sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
     };
     const FORMATS = {
         csv: { label: 'CSV（Excel）', ext: 'csv', mime: 'text/csv;charset=utf-8' },
@@ -121,6 +140,11 @@
         sorting: false,
         settingsTimer: 0,
         statusTimer: 0,
+        newMatched: new Set(),
+        lastBaseMatched: new Set(),
+        lastRowKeys: new Set(),
+        lastFilterSignature: '',
+        lastFilterContext: null,
     };
 
     let ui = null;
@@ -597,6 +621,133 @@
         return itemLinks(entry || item).find((link) => cleanText(link)) || item.querySelector(GENERIC_LINK_SELECTOR);
     }
 
+    // 解析发行日期文本：支持 YYYY-MM-DD / YYYY-MM / 英文月份 / 只给年份。
+    function makeReleaseParts(year, month, day) {
+        if (!Number.isInteger(year) || year < 1800 || year > 2100) return null;
+        let m = month == null ? null : Number(month);
+        let d = day == null ? null : Number(day);
+        if (m != null && (!Number.isInteger(m) || m < 1 || m > 12)) m = null;
+        if (d != null && (!Number.isInteger(d) || d < 1 || d > 31 || m == null)) d = null;
+        if (m && d) {
+            const probe = new Date(year, m - 1, d);
+            if (probe.getFullYear() !== year || probe.getMonth() !== m - 1 || probe.getDate() !== d) d = null;
+        }
+        return { year, month: m, day: m && d ? d : null };
+    }
+
+    function parseReleaseDateParts(value) {
+        const text = String(value || '').replace(/\u00a0/g, ' ').replace(/[，]/g, ',').replace(/\s+/g, ' ').trim();
+        if (!text) return null;
+        let match = text.match(/(?:^|[^\d])((?:18|19|20)\d{2})\s*(?:年|[-\/.])\s*(\d{1,2})(?:\s*(?:月|[-\/.])\s*(\d{1,2}))?/);
+        if (match) {
+            const parts = makeReleaseParts(Number(match[1]), Number(match[2]), match[3] ? Number(match[3]) : null);
+            if (parts) return parts;
+        }
+        match = text.match(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+((?:18|19|20)\d{2})\b/);
+        if (match) {
+            const month = RELEASE_MONTHS[match[1].toLowerCase()];
+            if (month) {
+                const parts = makeReleaseParts(Number(match[3]), month, Number(match[2]));
+                if (parts) return parts;
+            }
+        }
+        match = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+((?:18|19|20)\d{2})\b/);
+        if (match) {
+            const month = RELEASE_MONTHS[match[2].toLowerCase()];
+            if (month) {
+                const parts = makeReleaseParts(Number(match[3]), month, Number(match[1]));
+                if (parts) return parts;
+            }
+        }
+        match = text.match(/\b([A-Za-z]{3,9})\.?,?\s+((?:18|19|20)\d{2})\b/);
+        if (match) {
+            const month = RELEASE_MONTHS[match[1].toLowerCase()];
+            if (month) {
+                const parts = makeReleaseParts(Number(match[2]), month, null);
+                if (parts) return parts;
+            }
+        }
+        match = text.match(/(?:^|[^\d])((?:18|19|20)\d{2})(?!\d)/);
+        return match ? makeReleaseParts(Number(match[1]), null, null) : null;
+    }
+
+    function formatReleaseDate(parts) {
+        if (!parts) return '';
+        const pad = (value) => String(value).padStart(2, '0');
+        if (parts.month && parts.day) return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
+        if (parts.month) return `${parts.year}-${pad(parts.month)}`;
+        return String(parts.year);
+    }
+
+    function readReleaseInfo(item) {
+        if (!item) return null;
+        const attempts = [];
+        const seen = new Set();
+        const add = (value) => {
+            const text = String(value || '').trim();
+            if (text && !seen.has(text)) {
+                seen.add(text);
+                attempts.push(text);
+            }
+        };
+        for (const node of item.querySelectorAll('time[datetime], [itemprop="datePublished"], [data-date], [data-release-date]')) {
+            if (isOwnNode(node)) continue;
+            add(node.getAttribute('datetime'));
+            add(node.getAttribute('content'));
+            add(node.getAttribute('data-date'));
+            add(node.getAttribute('data-release-date'));
+            add(cleanText(node));
+        }
+        const selectors = [
+            '.page_charts_section_charts_item_title_date_compact',
+            '[class*="title_date"]', '[class*="date_compact"]',
+            '.disco_year_y', '.disco_year_ym', '.disco_year_ymd', '.disco_year', '[class*="disco_year"]',
+            '.disco_subline',
+            '[class*="release_date"]', '[class*="release-date"]', '[class*="releaseDate"]',
+            '[class*="date"]', '[class*="year"]', 'time',
+        ];
+        for (const selector of selectors) {
+            let nodes;
+            try { nodes = item.querySelectorAll(selector); } catch { continue; }
+            for (const node of nodes) {
+                if (isOwnNode(node)) continue;
+                const text = cleanText(node);
+                if (!text) continue;
+                if (text.length > 160 && node.tagName !== 'TIME') continue;
+                add(node.getAttribute('datetime'));
+                add(node.getAttribute('content'));
+                add(node.getAttribute('title'));
+                add(text);
+            }
+        }
+        let best = null;
+        let bestScore = 0;
+        for (const raw of attempts) {
+            const parts = parseReleaseDateParts(raw);
+            if (!parts) continue;
+            const score = parts.day ? 3 : parts.month ? 2 : 1;
+            if (score > bestScore) {
+                best = parts;
+                bestScore = score;
+                if (score === 3) break;
+            }
+        }
+        return best ? { year: best.year, date: formatReleaseDate(best) } : null;
+    }
+
+    // 返回已发行月数；页面只有年份时按 7 月 1 日估算，只有年月时按 15 日估算。
+    function releaseAgeMonths(data, now = new Date()) {
+        const parts = parseReleaseDateParts(data?.releaseDate);
+        if (!parts) return null;
+        const month = parts.month || 7;
+        const day = parts.day || (parts.month ? 15 : 1);
+        const released = new Date(parts.year, month - 1, day);
+        if (Number.isNaN(released.getTime())) return null;
+        let months = (now.getFullYear() - released.getFullYear()) * 12 + (now.getMonth() - released.getMonth());
+        if (now.getDate() < released.getDate()) months--;
+        return months;
+    }
+
     function readItemRatings(item) {
         const songStats = item.querySelector('.page_artist_tracks_track_stats_scores');
         const average = item.querySelector('.page_charts_section_charts_item_details_average_num, .component_discography_item_details_average_num, .disco_avg_rating, .newreleases_avg_rating_stat, .average-rating, .rating-average, [itemprop="ratingValue"], [class*="details_average"] [class*="num"]')
@@ -656,10 +807,18 @@
             const heading = item.querySelector('h2, h3, h4, .title, [class*="title"]');
             title = cleanText(heading);
         }
-        const dateNode = item.querySelector(`${DISCO_YEAR_SELECTOR}, .disco_subline, time`);
-        const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分/g, ' ');
-        const yearMatch = cleanText(dateNode).match(/\b(?:18|19|20)\d{2}\b/) || text.match(/\b(?:18|19|20)\d{2}\b/);
-        const year = yearMatch ? Number.parseInt(yearMatch[0], 10) : '';
+        const releaseInfo = readReleaseInfo(item);
+        let year = releaseInfo?.year || '';
+        let releaseDate = releaseInfo?.date || '';
+        if (!year) {
+            const dateNode = item.querySelector(`${DISCO_YEAR_SELECTOR}, .disco_subline, time`);
+            const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分/g, ' ');
+            const yearMatch = cleanText(dateNode).match(/\b(?:18|19|20)\d{2}\b/) || text.match(/\b(?:18|19|20)\d{2}\b/);
+            if (yearMatch) {
+                year = Number.parseInt(yearMatch[0], 10);
+                releaseDate = String(year);
+            }
+        }
         let artist = '';
         const artistLink = item.querySelector('a[href*="/artist/"]');
         if (artistLink) artist = cleanText(artistLink);
@@ -690,7 +849,7 @@
 
         const { url, key } = releaseKey(link?.getAttribute('href'), title);
         return {
-            rank: 0, title, artist, year, rating, ratings,
+            rank: 0, title, artist, year, releaseDate, rating, ratings,
             genres: [], cover: coverUrl(item.querySelector('img')), url, key,
         };
     }
@@ -741,14 +900,19 @@
 
         const { rating, ratings } = readItemRatings(item);
 
-        const dateNode = item.querySelector('.page_charts_section_charts_item_title_date_compact, time, [class*="title_date"], [class*="date_compact"]');
-        let year = 0;
-        const yearMatch = cleanText(dateNode).match(/\b(?:18|19|20)\d{2}\b/);
-        if (yearMatch) year = Number.parseInt(yearMatch[0], 10);
+        const releaseInfo = readReleaseInfo(item);
+        let year = releaseInfo?.year || 0;
+        let releaseDate = releaseInfo?.date || '';
         if (!year) {
-            const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分|\d{1,3}(?:,\d{3})+/g, ' ');
-            const fallback = text.match(/(?:^|[^\d])((?:18|19|20)\d{2})(?!\d)/);
-            if (fallback) year = Number.parseInt(fallback[1], 10);
+            const dateNode = item.querySelector('.page_charts_section_charts_item_title_date_compact, time, [class*="title_date"], [class*="date_compact"]');
+            const yearMatch = cleanText(dateNode).match(/\b(?:18|19|20)\d{2}\b/);
+            if (yearMatch) year = Number.parseInt(yearMatch[0], 10);
+            if (!year) {
+                const text = cleanText(item).replace(/[\d,.]+\s*[kKmM]?\s+人评分|\d{1,3}(?:,\d{3})+/g, ' ');
+                const fallback = text.match(/(?:^|[^\d])((?:18|19|20)\d{2})(?!\d)/);
+                if (fallback) year = Number.parseInt(fallback[1], 10);
+            }
+            if (year) releaseDate = String(year);
         }
 
         const image = coverImage(item) || item.querySelector('img');
@@ -775,7 +939,7 @@
         if (!key) key = `item::${normalize(artist)}::${normalize(title)}`;
 
         return {
-            index, rank, title, artist, year, rating, ratings,
+            index, rank, title, artist, year, releaseDate, rating, ratings,
             genres, cover, url, key,
         };
     }
@@ -1186,6 +1350,8 @@
             .rymtk-flags {display:flex;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px;color:#c8d6e8;font-size:12px}
             .rymtk-flags label {display:inline-flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
             .rymtk-flags input {width:15px;height:15px;margin:0;accent-color:#6f9bff}
+            .rymtk-flags label.rymtk-new-toggle {color:#ffd166}
+            .rymtk-tier-hint {margin:-2px 0 8px;color:#8fa4c0;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
             .rymtk-sort-row {display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}
             .rymtk-sort-row label {display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;color:#9fb3cc;font-size:12px}
             .rymtk-sort-row label span {flex:none;white-space:nowrap}
@@ -1755,9 +1921,30 @@
         ratingMin.setAttribute('aria-label', '最低评分');
         const ratingsMin = numberInput('0', { min: 0, step: 10 });
         ratingsMin.setAttribute('aria-label', '最少评分人数');
+        const maxRatings = numberInput('不限', { min: 0, step: 10 });
+        maxRatings.setAttribute('aria-label', '最多评分人数');
+        const minAgeMonths = numberInput('不限', { min: 0, step: 1 });
+        minAgeMonths.setAttribute('aria-label', '发行满多少个月');
+        minAgeMonths.title = '按发行日期计算；页面只显示年份时按当年 7 月估算，只显示年月时按当月 15 日估算。';
+        const tierSelect = element('select');
+        tierSelect.setAttribute('aria-label', '档位筛选');
+        for (const [value, label] of [['', '自定义'], ...Object.entries(LIBRARY_TIERS).map(([key, tier]) => [key, tier.label])]) {
+            const option = element('option', label);
+            option.value = value;
+            tierSelect.append(option);
+        }
+        const tierHint = element('p', '', 'rymtk-tier-hint');
+        tierHint.hidden = true;
 
         const grid = element('div', '', 'rymtk-filter-grid');
-        grid.append(field('年份', range, true), field('评分 ≥', ratingMin), field('评分数 ≥', ratingsMin));
+        grid.append(
+            field('档位筛选', tierSelect, true),
+            field('年份', range, true),
+            field('评分 ≥', ratingMin),
+            field('评分数 ≥', ratingsMin),
+            field('评分数 ≤', maxRatings),
+            field('发行满（月）', minAgeMonths),
+        );
         const marqueeInput = numberInput('', { min: 0, max: 120, step: 1 });
         marqueeInput.value = String(marqueeSpeed);
         grid.append(field('跑马灯速度（像素/秒，0 关闭）', marqueeInput, true));
@@ -1782,7 +1969,15 @@
         const syncFavourite = element('input');
         syncFavourite.type = 'checkbox';
         syncFavourite.checked = loadSyncFavouriteEnabled();
+        const onlyNew = element('input');
+        onlyNew.type = 'checkbox';
+        const onlyNewWrap = element('label', '', 'rymtk-new-toggle');
+        onlyNewWrap.hidden = true;
+        const onlyNewLabel = element('span', '只看新加入');
+        onlyNewWrap.title = '只显示筛选条件变化后新加入的条目';
+        onlyNewWrap.append(onlyNew, onlyNewLabel);
         const flags = element('div', '', 'rymtk-flags');
+        flags.append(onlyNewWrap);
         for (const [input, label, hint] of [
             [favOnly, '仅收藏'], [hideHeard, '隐藏已听'], [showHidden, '显示已隐藏'], [compact, '紧凑间距'],
             [noAds, '去广告'],
@@ -1831,19 +2026,26 @@
         const status = element('p', '', 'rymtk-status');
         status.setAttribute('role', 'status');
 
-        panel.append(head, search, listRow, quickRow, grid, flags, sortRow, tools, status);
+        panel.append(head, search, listRow, quickRow, grid, tierHint, flags, sortRow, tools, status);
         document.body.append(eye, panel);
 
         const place = bindDrag(eye, panel);
         ui = {
             eye, panel, count, search, listRow, listSelect, yearFrom, yearTo, ratingMin, ratingsMin,
-            favOnly, hideHeard, showHidden, compact, noAds, sort, reset, tools,
+            maxRatings, minAgeMonths, tierSelect, tierHint,
+            favOnly, hideHeard, showHidden, compact, noAds, onlyNew, onlyNewWrap, onlyNewLabel, sort, reset, tools,
             stats, exportButton, lyricoSendButton, artistSearch, random, more, snapshot, help, status, place,
         };
 
         search.addEventListener('input', scheduleFilter);
-        [yearFrom, yearTo, ratingMin, ratingsMin].forEach((input) => input.addEventListener('input', scheduleFilter));
+        [yearFrom, yearTo].forEach((input) => input.addEventListener('input', scheduleFilter));
+        [ratingMin, ratingsMin, maxRatings, minAgeMonths].forEach((input) => input.addEventListener('input', () => {
+            markTierCustom();
+            scheduleFilter();
+        }));
+        tierSelect.addEventListener('change', () => applyTierPreset(tierSelect.value));
         [favOnly, hideHeard, showHidden, compact].forEach((input) => input.addEventListener('change', () => applyFilters()));
+        onlyNew.addEventListener('change', () => applyFilters({ persist: false }));
         syncFavourite.addEventListener('change', () => saveSyncFavouriteEnabled(syncFavourite.checked));
         noAds.addEventListener('change', () => {
             applyFilters();
@@ -1896,9 +2098,36 @@
         if (!list || list === activeList) return;
         state.nextUrl = null;
         activeList = list;
+        resetNewTracking();
         updateToolVisibility();
         scan();
         flash(`已切换到${list.label}列表。`);
+    }
+
+    function updateTierHint() {
+        if (!ui?.tierHint) return;
+        const tier = LIBRARY_TIERS[ui.tierSelect?.value];
+        ui.tierHint.hidden = !tier;
+        ui.tierHint.textContent = tier ? tier.hint : '';
+    }
+
+    function markTierCustom() {
+        if (!ui?.tierSelect || !LIBRARY_TIERS[ui.tierSelect.value]) return;
+        ui.tierSelect.value = '';
+        updateTierHint();
+    }
+
+    function applyTierPreset(tierId) {
+        if (!ui) return;
+        const tier = LIBRARY_TIERS[tierId];
+        if (tier) {
+            ui.ratingMin.value = tier.minRating;
+            ui.ratingsMin.value = tier.minRatings;
+            ui.maxRatings.value = tier.maxRatings;
+            ui.minAgeMonths.value = tier.minAgeMonths;
+        }
+        updateTierHint();
+        applyFilters();
     }
 
     function restoreSettings(settings) {
@@ -1907,11 +2136,16 @@
         ui.yearTo.value = settings.yearTo || '';
         ui.ratingMin.value = settings.minRating || '';
         ui.ratingsMin.value = settings.minRatings || '';
+        ui.maxRatings.value = settings.maxRatings || '';
+        ui.minAgeMonths.value = settings.minAgeMonths || '';
+        ui.tierSelect.value = LIBRARY_TIERS[settings.tier] ? settings.tier : '';
         ui.favOnly.checked = !!settings.favOnly;
         ui.hideHeard.checked = !!settings.hideHeard;
         ui.showHidden.checked = !!settings.showHidden;
         ui.compact.checked = !!settings.compact;
         ui.noAds.checked = settings.noAds !== false;
+        if (ui.onlyNew) ui.onlyNew.checked = false;
+        updateTierHint();
         const sortValue = [...ui.sort.options].some((option) => option.value === settings.sort) ? settings.sort : 'rank';
         ui.sort.value = sortValue || 'rank';
     }
@@ -1924,11 +2158,17 @@
         ui.yearTo.value = '';
         ui.ratingMin.value = '';
         ui.ratingsMin.value = '';
+        ui.maxRatings.value = '';
+        ui.minAgeMonths.value = '';
+        ui.tierSelect.value = '';
         ui.favOnly.checked = false;
         ui.hideHeard.checked = false;
         ui.showHidden.checked = false;
         ui.compact.checked = false;
         ui.noAds.checked = true;
+        ui.onlyNew.checked = false;
+        resetNewTracking();
+        updateTierHint();
         ui.sort.value = 'rank';
         sortRows('rank');
         applyFilters();
@@ -1953,6 +2193,9 @@
             yearTo: ui.yearTo.value,
             minRating: ui.ratingMin.value,
             minRatings: ui.ratingsMin.value,
+            maxRatings: ui.maxRatings.value,
+            minAgeMonths: ui.minAgeMonths.value,
+            tier: LIBRARY_TIERS[ui.tierSelect?.value] ? ui.tierSelect.value : '',
             favOnly: ui.favOnly.checked,
             hideHeard: ui.hideHeard.checked,
             showHidden: ui.showHidden.checked,
@@ -1960,6 +2203,28 @@
             noAds: ui.noAds.checked,
             sort: ui.sort.value,
         };
+    }
+
+    function resetNewTracking() {
+        state.newMatched = new Set();
+        state.lastBaseMatched = new Set();
+        state.lastRowKeys = new Set();
+        state.lastFilterSignature = '';
+        state.lastFilterContext = null;
+        if (ui?.onlyNew) ui.onlyNew.checked = false;
+    }
+
+    function filterTrackingContext() {
+        const index = state.lists.indexOf(activeList);
+        return `${state.chartKey}::${index}::${activeList?.display || activeList?.label || ''}`;
+    }
+
+    function filterSettingsSignature(settings) {
+        return JSON.stringify([
+            settings.query, settings.yearFrom, settings.yearTo, settings.minRating, settings.minRatings,
+            settings.maxRatings, settings.minAgeMonths, settings.tier,
+            settings.favOnly, settings.hideHeard, settings.showHidden,
+        ]);
     }
 
     let lastSavedSettings = '';
@@ -1999,6 +2264,25 @@
         };
     }
 
+    function tierMatches(tier, data, now = new Date()) {
+        const rating = data.rating || 0;
+        const ratings = data.ratings || 0;
+        const age = releaseAgeMonths(data, now);
+        if (tier === 'classic') {
+            if (age === null || age < 24) return false;
+            return (rating >= 3.8 && ratings >= 5000) || (rating >= 3.9 && ratings >= 2000);
+        }
+        if (tier === 'daily') {
+            if (!(rating >= 3.6 && ratings >= 1000)) return false;
+            return age === null ? ratings >= 3000 : age >= 6 || ratings >= 3000;
+        }
+        if (tier === 'niche') {
+            if (age === null || age < 12) return false;
+            return rating >= 3.75 && ratings >= 100 && ratings <= 999;
+        }
+        return false;
+    }
+
     function matchesRow(row, settings, matchesSearch) {
         if (settings.favOnly && !state.marks.fav.has(row.key)) return false;
         if (settings.hideHeard && state.marks.heard.has(row.key)) return false;
@@ -2006,12 +2290,24 @@
         const data = row.data;
         const yearFrom = Number.parseInt(settings.yearFrom, 10);
         const yearTo = Number.parseInt(settings.yearTo, 10);
-        const minRating = Number.parseFloat(settings.minRating);
-        const minRatings = Number.parseInt(String(settings.minRatings).replace(/\D+/g, ''), 10);
         if (Number.isFinite(yearFrom) && (!data.year || data.year < yearFrom)) return false;
         if (Number.isFinite(yearTo) && (!data.year || data.year > yearTo)) return false;
-        if (Number.isFinite(minRating) && minRating > 0 && (!data.rating || data.rating < minRating)) return false;
-        if (Number.isFinite(minRatings) && minRatings > 0 && data.ratings < minRatings) return false;
+        const tier = LIBRARY_TIERS[settings.tier] ? settings.tier : '';
+        if (tier) {
+            if (!tierMatches(tier, data)) return false;
+        } else {
+            const minRating = Number.parseFloat(settings.minRating);
+            const minRatings = Number.parseInt(String(settings.minRatings).replace(/\D+/g, ''), 10);
+            const maxRatings = Number.parseInt(String(settings.maxRatings ?? '').trim(), 10);
+            const minAgeMonths = Number.parseInt(String(settings.minAgeMonths ?? '').trim(), 10);
+            if (Number.isFinite(minRating) && minRating > 0 && (!data.rating || data.rating < minRating)) return false;
+            if (Number.isFinite(minRatings) && minRatings > 0 && data.ratings < minRatings) return false;
+            if (Number.isFinite(maxRatings) && maxRatings > 0 && data.ratings > maxRatings) return false;
+            if (Number.isFinite(minAgeMonths) && minAgeMonths > 0) {
+                const age = releaseAgeMonths(data);
+                if (age === null || age < minAgeMonths) return false;
+            }
+        }
         return matchesSearch(data);
     }
 
@@ -2020,17 +2316,57 @@
         clearTimeout(filterTimer);
         const settings = readSettings();
         const matchesSearch = searchMatcher(settings.query);
+        const baseKeys = new Set();
+        const rowKeys = new Set();
+        for (const row of state.rows) {
+            rowKeys.add(row.key);
+            if (matchesRow(row, settings, matchesSearch)) baseKeys.add(row.key);
+        }
+        const context = filterTrackingContext();
+        const signature = filterSettingsSignature(settings);
+        if (state.lastFilterContext !== context) {
+            state.newMatched = new Set();
+        } else if (state.lastFilterSignature !== signature) {
+            const added = new Set();
+            for (const key of baseKeys)if (!state.lastBaseMatched.has(key)) added.add(key);
+            state.newMatched = added;
+        } else if (!state.lastRowKeys.size) {
+            // 列表刚加载 / 重渲染，把首次出现当作基线，不把整页算成新加入。
+            state.newMatched = new Set();
+        } else {
+            const next = new Set();
+            for (const key of state.newMatched) if (baseKeys.has(key)) next.add(key);
+            for (const key of baseKeys) if (!state.lastRowKeys.has(key)) next.add(key);
+            state.newMatched = next;
+        }
+        state.lastFilterContext = context;
+        state.lastFilterSignature = signature;
+        state.lastBaseMatched = baseKeys;
+        state.lastRowKeys = rowKeys;
+        const hasNew = state.newMatched.size > 0;
+        if (!hasNew && ui.onlyNew?.checked) ui.onlyNew.checked = false;
+        const onlyNewActive = hasNew && !!ui.onlyNew?.checked;
         let visible = 0;
         let hidden = 0;
         for (const row of state.rows) {
-            const matched = matchesRow(row, settings, matchesSearch);
-            row.el.classList.toggle('rymtk-off', !matched);
-            itemWrapper(row.el)?.classList.toggle('rymtk-off', !matched);
-            if (!matched) row.el.classList.remove('rymtk-focus');
-            if (matched) visible++;
+            const matched = baseKeys.has(row.key);
+            const shown = matched && (!onlyNewActive || state.newMatched.has(row.key));
+            row.el.classList.toggle('rymtk-off', !shown);
+            itemWrapper(row.el)?.classList.toggle('rymtk-off', !shown);
+            if (!shown) row.el.classList.remove('rymtk-focus');
+            if (shown) visible++;
             if (state.marks.hidden.has(row.key) && !settings.showHidden) hidden++;
         }
-        ui.count.textContent = `显示 ${visible} / ${state.rows.length}${hidden ? ` · 隐藏 ${hidden}` : ''}`;
+        if (ui.onlyNewWrap) {
+            ui.onlyNewWrap.hidden = !hasNew;
+            if (ui.onlyNewLabel) ui.onlyNewLabel.textContent = hasNew ? `只看新加入（${state.newMatched.size}）` : '只看新加入';
+        }
+        let countText = onlyNewActive
+            ? `只看新加入 ${visible} / ${state.rows.length}`
+            : `显示 ${visible} / ${state.rows.length}`;
+        if (!onlyNewActive && hasNew) countText += ` · 新加入 ${state.newMatched.size}`;
+        if (hidden) countText += ` · 隐藏 ${hidden}`;
+        ui.count.textContent = countText;
         document.body.classList.toggle('rymtk-compact', settings.compact);
         document.body.classList.toggle('rymtk-noads', settings.noAds !== false);
         if (options.persist !== false) persistSettings();
@@ -5680,7 +6016,9 @@
             body.append(element('h3', '能做什么'));
             const list = element('ul');
             for (const text of [
-                '搜索、年份、最低评分、最少评分人数筛选；按评分、年份、歌手等排序。',
+                '搜索、年份、评分、评分人数（可设上下限）、发行满月数筛选；按评分、年份、歌手等排序。',
+                '「档位筛选」提供三档预设：精选经典库（3.80+ 且 5,000+ 人，或 3.90+ 且 2,000+ 人，发行满 24 个月）、日常探索库（3.60+ 且 1,000+ 人，发行满 6 个月，不满 6 个月需 3,000+ 人）、小众宝藏库（3.75+ 且 100–999 人，发行满 12 个月）。选择档位会自动填入评分、人数和发行月数条件，可继续手动修改；修改后转为自定义筛选。发行日期只显示年份时按当年 7 月估算，只显示年月时按当月 15 日估算。',
+                '调整筛选条件或列表有新条目后，面板会出现「只看新加入」，勾选后只显示新加入当前结果的条目。',
                 '搜索框下的「歌手 / 流派」会列出当前显示条目的歌手或流派，可按次数或名称排序，点条目直接筛选。',
                 '统计当前筛选结果的评分、年代、全部歌手和流派；点击图表条目会把对应的筛选条件填入搜索框。',
                 '「当前列表」用于切换同一页面内要筛选、排序和统计的列表，例如唱片目录和热门歌曲。',
