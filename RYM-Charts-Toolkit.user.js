@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.21
+// @version      1.8.22
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
-// @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
+// @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、评论一键翻译（Google 免费接口）、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
 // @author       local
 // @match        https://rateyourmusic.com/*
 // @match        https://www.rateyourmusic.com/*
@@ -1719,6 +1719,28 @@
                 .rymtk-disco-action-row {gap:6px}
                 .rymtk-disco-action-row .rymtk-actions button {width:24px;height:24px;font-size:11px}
                 .rymtk-bar-row {grid-template-columns:minmax(60px,40%) minmax(0,1fr) 46px}
+            }
+            .rymtk-tr-bar {display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 4px;line-height:1}
+            .rymtk-tr-btn {display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
+                min-width:28px;min-height:24px;padding:2px 9px;border:1px solid rgba(104,132,174,.55);border-radius:7px;
+                background:rgba(112,142,188,.12);color:inherit;font:600 12px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
+                letter-spacing:normal;text-transform:none;text-decoration:none;white-space:nowrap;vertical-align:middle;
+                cursor:pointer;appearance:none;-webkit-appearance:none;-webkit-tap-highlight-color:transparent}
+            .rymtk-tr-btn:hover {background:rgba(112,142,188,.24);border-color:rgba(104,132,174,.85)}
+            .rymtk-tr-btn:active {background:rgba(112,142,188,.34)}
+            .rymtk-tr-btn:disabled {opacity:.65;cursor:default}
+            .rymtk-tr-btn-inline {margin-left:8px}
+            .rymtk-tr-box {display:block;clear:both;box-sizing:border-box;margin:10px 0 4px;padding:9px 11px;
+                border:1px solid rgba(110,140,190,.45);border-left:3px solid #4f7fe6;border-radius:8px;
+                background:rgba(110,140,190,.10);color:inherit;font:inherit;line-height:1.65;text-align:left;letter-spacing:normal}
+            .rymtk-tr-box[hidden] {display:none!important}
+            .rymtk-tr-label {margin:0 0 4px;font:600 11px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;opacity:.65;letter-spacing:.02em}
+            .rymtk-tr-text {white-space:pre-wrap;overflow-wrap:anywhere}
+            .rymtk-tr-box.rymtk-tr-loading .rymtk-tr-text {opacity:.72}
+            .rymtk-tr-box.rymtk-tr-error {border-color:rgba(220,110,110,.55);border-left-color:#d76a6a;background:rgba(220,110,110,.10)}
+            .rymtk-tr-box.rymtk-tr-error .rymtk-tr-text {opacity:1}
+            @media (max-width:700px) {
+                .rymtk-tr-btn {min-height:28px;padding:3px 11px;font-size:13px}
             }
         `;
         (document.head || document.documentElement).append(style);
@@ -6024,6 +6046,7 @@
                 '「当前列表」用于切换同一页面内要筛选、排序和统计的列表，例如唱片目录和热门歌曲。',
                 '封面下显示 RYM 提供的评分和评分人数。作品名和歌手名超出一行时会滚动，可在面板调整速度，设为 0 可关闭。',
                 '「去广告」会收起 RYM 的广告位和订阅促销横幅，连带空白占位一起隐藏，可在面板里开关。',
+                'RYM 评论页（专辑评论、单条评论、用户评论列表）每条评论旁有「译」按钮，点击只翻译这一条为中文（Google 免费翻译接口，需要网络或代理能访问 Google 翻译；译文缓存在本机）。',
                 '导出 CSV / TSV / Markdown / JSON / 纯文本；CSV 带 BOM，Excel 打开中文不乱码。',
                 '每首歌旁有收藏、听过、试听菜单和隐藏按钮；★ 收藏默认同步到已登录的网易云音乐 / QQ 音乐，可在面板关闭「收藏同步到音乐平台」；从试听菜单打开网易云 / QQ 搜索页后，在搜索页点收藏也会自动把对应条目同步为 ★；试听菜单可直接跳到 YouTube、Spotify、Apple Music、Last.fm 等；手机上有 Apple Music App 时优先打开 App 对应页面，否则回退网页版。',
                 '保存排名快照，下次打开同一榜单时看到排名的涨跌。',
@@ -6471,10 +6494,332 @@
     }
 
     // #endregion
+    // #region 评论翻译
+
+    const REVIEW_TRANSLATE_URL = 'https://translate.googleapis.com/translate_a/single';
+    const REVIEW_TRANSLATE_CACHE_KEY = 'rymtk:review-translations';
+    const REVIEW_TRANSLATE_CACHE_LIMIT = 80;
+    const REVIEW_TRANSLATE_CHUNK_SIZE = 1200;
+    const REVIEW_TRANSLATE_TIMEOUT = 25000;
+    let reviewTranslatorStarted = false;
+    let reviewTranslatorObserver = null;
+    let reviewTranslatorTimer = 0;
+    let reviewTranslationCache = null;
+
+    function normalizeReviewText(value) {
+        return String(value || '')
+            .replace(/\r\n?/g, '\n')
+            .replace(/\u00a0/g, ' ')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n[ \t]+/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+
+    function readReviewText(content) {
+        if (!content) return '';
+        let text = '';
+        try {
+            text = content.innerText || '';
+        } catch {
+            /* 页面未渲染时回退到 textContent。 */
+        }
+        if (!text.trim()) text = content.textContent || '';
+        return normalizeReviewText(text);
+    }
+
+    function reviewTranslationKey(text) {
+        let hash = 2166136261;
+        for (let index = 0; index < text.length; index += 1) {
+            hash ^= text.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+        return `${(hash >>> 0).toString(36)}:${text.length}`;
+    }
+
+    function getReviewTranslationCache() {
+        if (reviewTranslationCache) return reviewTranslationCache;
+        const raw = getJSON(REVIEW_TRANSLATE_CACHE_KEY, {});
+        reviewTranslationCache = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        return reviewTranslationCache;
+    }
+
+    function readCachedReviewTranslation(text) {
+        const entry = getReviewTranslationCache()[reviewTranslationKey(text)];
+        return entry && typeof entry.t === 'string' ? entry.t : '';
+    }
+
+    function saveCachedReviewTranslation(text, translated) {
+        const cache = getReviewTranslationCache();
+        cache[reviewTranslationKey(text)] = { t: translated, at: Date.now() };
+        const entries = Object.entries(cache)
+            .filter(([, entry]) => entry && typeof entry.t === 'string')
+            .sort((left, right) => (Number(right[1].at) || 0) - (Number(left[1].at) || 0));
+        reviewTranslationCache = Object.fromEntries(entries.slice(0, REVIEW_TRANSLATE_CACHE_LIMIT));
+        setJSON(REVIEW_TRANSLATE_CACHE_KEY, reviewTranslationCache);
+    }
+
+    function splitReviewTranslationChunks(text, limit = REVIEW_TRANSLATE_CHUNK_SIZE) {
+        const chunks = [];
+        let rest = text.trim();
+        while (rest.length > limit) {
+            const window = rest.slice(0, limit);
+            let cut = -1;
+            for (const separator of ['\n', '。', '！', '？', '；', '. ', '! ', '? ', '; ', ', ', '，']) {
+                const index = window.lastIndexOf(separator);
+                if (index >= 0) cut = Math.max(cut, index + separator.length);
+            }
+            if (cut < limit * 0.45) {
+                const space = window.lastIndexOf(' ');
+                cut = space >= limit * 0.45 ? space + 1 : limit;
+            }
+            chunks.push(rest.slice(0, cut).trim());
+            rest = rest.slice(cut).trimStart();
+        }
+        if (rest) chunks.push(rest);
+        return chunks.filter(Boolean);
+    }
+
+    async function translateReviewText(text, onProgress) {
+        const chunks = splitReviewTranslationChunks(text);
+        if (!chunks.length) throw new Error('empty review');
+        const translated = [];
+        for (let index = 0; index < chunks.length; index += 1) {
+            if (onProgress) onProgress(index + 1, chunks.length);
+            const params = new URLSearchParams({
+                client: 'gtx',
+                sl: 'auto',
+                tl: 'zh-CN',
+                dt: 't',
+                ie: 'UTF-8',
+                oe: 'UTF-8',
+                q: chunks[index],
+            });
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), REVIEW_TRANSLATE_TIMEOUT);
+            let response;
+            try {
+                response = await fetch(REVIEW_TRANSLATE_URL, {
+                    method: 'POST',
+                    body: params,
+                    signal: controller.signal,
+                    credentials: 'omit',
+                    referrerPolicy: 'no-referrer',
+                });
+            } finally {
+                clearTimeout(timer);
+            }
+            if (!response.ok) {
+                const error = new Error(`HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            const data = await response.json();
+            const segments = Array.isArray(data?.[0]) ? data[0] : [];
+            const part = segments
+                .map((segment) => (Array.isArray(segment) && typeof segment[0] === 'string' ? segment[0] : ''))
+                .join('');
+            if (!part.trim()) throw new Error('empty translation');
+            translated.push(part.trim());
+        }
+        return translated.join('\n');
+    }
+
+    function reviewTranslationError(error) {
+        if (error?.name === 'AbortError') return '翻译超时，请检查网络后点「重试」。';
+        if (error?.status === 429) return '翻译请求过于频繁，请稍后再点「重试」。';
+        return '翻译失败：请确认当前网络或代理可以访问 Google 翻译，然后点「重试」。';
+    }
+
+    function resolveReviewTarget(container) {
+        if (container.matches('.review')) {
+            const body = container.querySelector('.review_body');
+            if (!body) return null;
+            const description = body.querySelector('[itemprop="description"]');
+            // 评论正文在 description 里；同一 review_body 里可能还有曲目评分列表的 rendered_text，必须避开。
+            const content = description?.querySelector('.rendered_text')
+                || [...body.querySelectorAll('.rendered_text')].find((node) =>
+                    !node.closest('.track_rating_hide, .tracks, .tracklist_line'))
+                || description;
+            if (!content) return null;
+            return {
+                content,
+                addButton(btn) {
+                    const bar = element('div', '', 'rymtk-tr-bar');
+                    bar.append(btn);
+                    body.prepend(bar);
+                },
+                addBox(box) {
+                    const wrapper = content.closest('[itemprop="description"]');
+                    if (wrapper && body.contains(wrapper)) wrapper.before(box);
+                    else content.before(box);
+                },
+            };
+        }
+        if (container.matches('.or_q_review')) {
+            const content = container.querySelector('.rendered_text');
+            if (!content) return null;
+            return {
+                content,
+                addButton(btn) {
+                    const bar = element('div', '', 'rymtk-tr-bar');
+                    bar.append(btn);
+                    container.prepend(bar);
+                },
+                addBox(box) {
+                    if (content.parentElement === container) container.insertBefore(box, content);
+                    else container.append(box);
+                },
+            };
+        }
+        if (container.matches('.page_feature_review')) {
+            const body = container.querySelector('.page_review_feature_body');
+            const content = body?.querySelector('.page_review_feature_body_inner .rendered_text')
+                || body?.querySelector('.rendered_text');
+            if (!body || !content) return null;
+            return {
+                content,
+                addButton(btn) {
+                    const author = container.querySelector('.page_review_feature_author');
+                    if (author) {
+                        btn.classList.add('rymtk-tr-btn-inline');
+                        author.append(btn);
+                    } else {
+                        const bar = element('div', '', 'rymtk-tr-bar');
+                        bar.append(btn);
+                        body.before(bar);
+                    }
+                },
+                addBox(box) {
+                    body.before(box);
+                },
+            };
+        }
+        return null;
+    }
+
+    function mountReviewTranslator(container, target) {
+        const btn = element('button', '译', 'rymtk-tr-btn');
+        btn.type = 'button';
+        btn.title = '翻译这条评论为中文';
+        btn.setAttribute('aria-label', '翻译这条评论为中文');
+        btn.setAttribute('aria-expanded', 'false');
+        const box = element('div', '', 'rymtk-tr-box');
+        box.hidden = true;
+        box.lang = 'zh-CN';
+        box.setAttribute('aria-live', 'polite');
+        const label = element('div', '中文翻译 · Google', 'rymtk-tr-label');
+        const output = element('div', '', 'rymtk-tr-text');
+        box.append(label, output);
+        target.addBox(box);
+        target.addButton(btn);
+
+        let status = 'idle';
+
+        function setButton(text, title, options = {}) {
+            btn.textContent = text;
+            btn.title = title;
+            btn.setAttribute('aria-label', title);
+            btn.disabled = Boolean(options.disabled);
+            btn.setAttribute('aria-busy', options.busy ? 'true' : 'false');
+            btn.setAttribute('aria-expanded', options.expanded ? 'true' : 'false');
+        }
+
+        function showDone(translated, expanded) {
+            box.classList.remove('rymtk-tr-loading', 'rymtk-tr-error');
+            box.hidden = !expanded;
+            output.textContent = translated;
+            setButton(expanded ? '收起' : '译', expanded ? '收起中文翻译' : '显示中文翻译', { expanded });
+        }
+
+        btn.addEventListener('click', async (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (status === 'loading') return;
+            if (status === 'done') {
+                showDone(output.textContent, box.hidden);
+                return;
+            }
+            const text = readReviewText(target.content);
+            if (!text) return;
+            const cached = readCachedReviewTranslation(text);
+            if (cached) {
+                status = 'done';
+                showDone(cached, true);
+                return;
+            }
+            status = 'loading';
+            box.hidden = false;
+            box.classList.remove('rymtk-tr-error');
+            box.classList.add('rymtk-tr-loading');
+            output.textContent = '翻译中…';
+            setButton('译中…', '正在翻译', { disabled: true, busy: true, expanded: true });
+            try {
+                const translated = await translateReviewText(text, (index, total) => {
+                    if (status !== 'loading' || !box.isConnected) return;
+                    output.textContent = total > 1 ? `翻译中…（${index}/${total}）` : '翻译中…';
+                });
+                status = 'done';
+                saveCachedReviewTranslation(text, translated);
+                showDone(translated, true);
+            } catch (error) {
+                status = 'error';
+                box.hidden = false;
+                box.classList.remove('rymtk-tr-loading');
+                box.classList.add('rymtk-tr-error');
+                output.textContent = reviewTranslationError(error);
+                setButton('重试', '重新翻译', { expanded: true });
+            }
+        });
+    }
+
+    function scanReviewTranslators() {
+        const targets = [
+            ...document.querySelectorAll('.review, .or_q_review, .page_feature_review'),
+        ];
+        for (const container of targets) {
+            if (container.dataset.rymtkTrReady === '1') continue;
+            if (container.closest('.rymtk-tr-box')) continue;
+            const target = resolveReviewTarget(container);
+            if (!target) continue;
+            if (!readReviewText(target.content)) continue;
+            container.dataset.rymtkTrReady = '1';
+            mountReviewTranslator(container, target);
+        }
+    }
+
+    function scheduleReviewTranslatorScan() {
+        if (reviewTranslatorTimer) return;
+        reviewTranslatorTimer = setTimeout(() => {
+            reviewTranslatorTimer = 0;
+            scanReviewTranslators();
+        }, 180);
+    }
+
+    function initReviewTranslators() {
+        if (reviewTranslatorStarted) return;
+        reviewTranslatorStarted = true;
+        scanReviewTranslators();
+        scheduleReviewTranslatorScan();
+        reviewTranslatorObserver = new MutationObserver((mutations) => {
+            if (mutations.some((mutation) =>
+                [...mutation.addedNodes].some((node) =>
+                    node.nodeType === Node.ELEMENT_NODE
+                    && !node.classList.contains('rymtk-tr-box')
+                    && !node.classList.contains('rymtk-tr-bar')
+                    && !node.classList.contains('rymtk-tr-btn')))) {
+                scheduleReviewTranslatorScan();
+            }
+        });
+        reviewTranslatorObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    }
+
+    // #endregion
     // #region 启动
 
     function mount() {
         addStyle();
+        initReviewTranslators();
         lyricoCtx = readLyricoContext();
         // 去广告是全站功能，默认开启。
         document.body.classList.toggle('rymtk-noads', loadSettings().noAds !== false);
