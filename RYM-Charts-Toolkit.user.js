@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.22
+// @version      1.8.23
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、评论一键翻译（Google 免费接口）、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -1325,6 +1325,10 @@
             .rymtk-ui.rymtk-eye:active {cursor:grabbing}
             .rymtk-ui.rymtk-eye[aria-expanded="true"] {background:linear-gradient(135deg,#e8a13c,#e05d5d);box-shadow:0 6px 24px #e05d5d55}
             .rymtk-ui.rymtk-eye svg {width:22px;height:22px;pointer-events:none}
+            .rymtk-ui.rymtk-detail-search {display:inline-grid;place-items:center;vertical-align:middle;
+                width:32px;height:32px;min-height:0;flex:none;margin:0 6px 0 0;padding:0;border:0;border-radius:50%;
+                background:linear-gradient(135deg,#3d6ef5,#784acf);color:white;cursor:pointer}
+            .rymtk-detail-search svg {width:20px;height:20px;pointer-events:none}
             .rymtk-panel {position:fixed;z-index:2147483601;width:336px;max-width:calc(100vw - 16px);
                 max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:auto;
                 overscroll-behavior:contain;padding:10px;border:1px solid #3d5273;border-radius:14px;background:#131b27;
@@ -4809,7 +4813,7 @@
     function playLinks(data) {
         const query = [data.artist, data.title].filter(Boolean).join(' ');
         const encoded = encodeURIComponent(query);
-        const isRelease = data.key.startsWith('/release/') && !data.key.startsWith('/release/song/');
+        const isRelease = /^\/(?:album|release)\//.test(data.key) && !data.key.startsWith('/release/song/');
         const kind = isRelease ? 'album' : 'song';
         const source = musicSearchSource(data);
         const artistPath = encodeURIComponent(data.artist).replace(/%20/g, '+');
@@ -4828,6 +4832,48 @@
         ].filter(([, href]) => href);
     }
 
+    function mountDetailSearch() {
+        if (!/^\/(?:release|album|song)\//.test(location.pathname)) return;
+        const heading = document.querySelector('.page_song_header_main_info h1, h1.page_title, h1.album_title')
+            || document.querySelector('.album_title, h1');
+        if (!heading) return;
+        let media = [...document.querySelectorAll('.media_links_btn_list, .ui_media_link_btn_list, .media_links, #media_links')]
+            .find(node => node.getClientRects().length && !node.querySelector('.media_links_btn_list, .ui_media_link_btn_list'));
+        if (!media) {
+            const icon = [...document.querySelectorAll('a[href*="spotify.com"], a[href*="music.apple.com"], a[href*="bandcamp.com"], a[href*="tidal.com"]')]
+                .find(link => link.getClientRects().length && link.querySelector('img, svg')
+                    && !link.closest('nav, footer, article, .rymtk-ui, .review, .tracklist'));
+            const row = icon?.parentElement?.matches('li') ? icon.parentElement.parentElement : icon?.parentElement;
+            if (row?.matches('div, span, ul, ol, td, section')) media = row;
+        }
+        let entry = document.querySelector('.rymtk-detail-search');
+        if (!entry) {
+            entry = button('', event => {
+                event.stopPropagation();
+                const titleNode = entry.__heading.cloneNode(true);
+                titleNode.querySelectorAll('.album_shortcut, .album_artist_small, .subtext, .album_artist').forEach(node => node.remove());
+                for (const span of titleNode.querySelectorAll('span[style]')) {
+                    if (span.style.color && /em$/.test(span.style.fontSize) && parseFloat(span.style.fontSize) < 1) span.remove();
+                }
+                const title = cleanText(titleNode.querySelector('.ui_name_locale_original') || titleNode);
+                if (!title) return;
+                const artistNode = document.querySelector('.page_song_header_info_artist a, .song_artist a, .album_artist a, .album_artist_small a, [itemprop="byArtist"] a, table.album_info a.artist, #title_bar a[href*="/artist/"]');
+                const artist = cleanText(artistNode?.querySelector('.ui_name_locale_original') || artistNode) || pageArtistName();
+                const data = { ...releaseKey(location.href, title), title, artist };
+                togglePlayMenu({ key: data.key, data, detail: true }, entry);
+            }, 'rymtk-ui rymtk-play rymtk-detail-search');
+            entry.innerHTML = EYE_ICON;
+            entry.title = '搜索网易云音乐 / QQ 音乐';
+            entry.setAttribute('aria-label', entry.title);
+            entry.setAttribute('aria-haspopup', 'menu');
+            entry.setAttribute('aria-expanded', 'false');
+        }
+        entry.__heading = heading;
+        if (media) {
+            if (media.firstElementChild !== entry) media.prepend(entry);
+        } else if (heading.nextElementSibling !== entry) heading.after(entry);
+    }
+
     function openPlayMenu(row, anchor) {
         closeMenus();
         if (!anchor) return;
@@ -4838,6 +4884,7 @@
         menu.append(element('div', formatItemLabel(data.artist, data.title) || '未命名条目', 'rymtk-menu-label'));
         const platformSearchLabels = new Set([MUSIC_PROVIDERS.netease.label, MUSIC_PROVIDERS.qq.label]);
         for (const [label, href] of playLinks(data)) {
+            if (row.detail && !platformSearchLabels.has(label)) continue;
             const item = linkElement(label, href);
             item.setAttribute('role', 'menuitem');
             if (label === 'Apple Music' && isAndroidDevice()) {
@@ -4860,6 +4907,11 @@
             }
             menu.append(item);
         }
+        if (!row.detail) appendPlayActions(menu, data);
+        showPlayMenu(menu, anchor);
+    }
+
+    function appendPlayActions(menu, data) {
         menu.append(element('hr'));
         if (data.url) {
             const rym = linkElement('打开 RYM 条目', data.url);
@@ -4885,6 +4937,9 @@
         });
         lyricoSearch.setAttribute('role', 'menuitem');
         menu.append(copy, lyricoSearch);
+    }
+
+    function showPlayMenu(menu, anchor) {
         const backdrop = element('div', '', 'rymtk-menu-backdrop');
         backdrop.setAttribute('aria-hidden', 'true');
         backdrop.addEventListener('click', (event) => {
@@ -6284,7 +6339,10 @@
             });
             if (!relevant) return;
             clearTimeout(timer);
-            timer = setTimeout(scan, 200);
+            timer = setTimeout(() => {
+                mountDetailSearch();
+                scan();
+            }, 200);
             scheduleAdsCleanup();
         });
         domObserver.observe(document.body, { childList: true, characterData: true, subtree: true });
@@ -6827,7 +6885,7 @@
         const lyricoKind = detectLyricoPageKind();
         const isLyricoEntityPage = lyricoKind === 'artist' || lyricoKind === 'album' || lyricoKind === 'song';
         state.lists = detectLists();
-        if (state.lists.length || IS_CHART_PAGE || isLyricoEntityPage || RYM_LIST_PAGE.test(location.pathname)) {
+        if (state.lists.length || IS_CHART_PAGE || isLyricoEntityPage || /^\/(?:release|album|song)\//.test(location.pathname) || RYM_LIST_PAGE.test(location.pathname)) {
             if (!state.lists.length && IS_CHART_PAGE) {
                 // 榜单条目可能稍后才渲染，先占位，稍后再扫。
                 state.lists.push({ type: 'charts', selector: ITEM_SELECTOR, label: '榜单', display: '榜单', count: 0 });
@@ -6855,6 +6913,7 @@
         mountUI();
         bindKeyboard();
         bindMenus();
+        mountDetailSearch();
         bindPlatformFavouriteSync();
         syncMarqueeViewport();
         window.addEventListener('resize', syncMarqueeViewport, { passive: true });
