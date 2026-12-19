@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RYM 榜单工具包
 // @namespace    local.rym-charts-toolkit
-// @version      1.8.23
+// @version      1.8.24
 // @updateURL    https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @downloadURL  https://york2858.github.io/userscripts/RYM-Charts-Toolkit.user.js
 // @description  RateYourMusic 增强：榜单以及站内任意专辑/歌曲列表（歌手页、歌单、流派页、搜索结果等）的实时筛选排序、歌手/流派速览、榜单统计、CSV/Markdown/JSON 导出、一键试听、双平台联动收藏、收藏/已听/隐藏标记、排名快照对比、Last.fm 已听/收藏导入、全站去广告、评论一键翻译（Google 免费接口）、键盘快捷键、分页加载，以及 Lyrico Deep Link 解析回传联动。
@@ -11,21 +11,35 @@
 // @match        https://music.163.com/api/search/get*
 // @match        https://u.y.qq.com/cgi-bin/musicu.fcg*
 // @run-at       document-end
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      music.163.com
+// @connect      u.y.qq.com
 // ==/UserScript==
 
 (() => {
     'use strict';
 
-    if (window.top !== window.self) return;
-    if (window.__rymtkLoaded) return;
-    window.__rymtkLoaded = true;
-
-    const ITEM_SELECTOR = '.page_charts_section_charts_item';
     const MUSIC_PROVIDERS = {
         netease: { label: '网易云音乐', endpoint: 'https://music.163.com/api/search/get', login: 'https://music.163.com/m/login' },
         qq: { label: 'QQ 音乐', endpoint: 'https://u.y.qq.com/cgi-bin/musicu.fcg', login: 'https://y.qq.com/n/ryqq_v2/profile' },
     };
+    if (window.top !== window.self) {
+        // Via 可在平台自己的响应页中读取搜索结果，只向 RYM 父页面返回。
+        if (location.hash === '#rymtk-inline' && Object.values(MUSIC_PROVIDERS).some(provider => provider.endpoint === location.origin + location.pathname)) {
+            const reply = () => {
+                for (const origin of ['https://rateyourmusic.com', 'https://www.rateyourmusic.com']) {
+                    parent.postMessage({ type: 'rymtk-inline', text: document.body.textContent }, origin);
+                }
+            };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reply, { once: true });
+            else reply();
+        }
+        return;
+    }
+    if (window.__rymtkLoaded) return;
+    window.__rymtkLoaded = true;
+
+    const ITEM_SELECTOR = '.page_charts_section_charts_item';
     const MUSIC_SEARCH_HASH = '#rymtk-search';
     const MUSIC_SEARCH_SOURCE_MAX_LENGTH = 2048;
     const MUSIC_PLATFORM_FAV_MESSAGE = 'rymtk-platform-favourite';
@@ -1325,10 +1339,14 @@
             .rymtk-ui.rymtk-eye:active {cursor:grabbing}
             .rymtk-ui.rymtk-eye[aria-expanded="true"] {background:linear-gradient(135deg,#e8a13c,#e05d5d);box-shadow:0 6px 24px #e05d5d55}
             .rymtk-ui.rymtk-eye svg {width:22px;height:22px;pointer-events:none}
-            .rymtk-ui.rymtk-detail-search {display:inline-grid;place-items:center;vertical-align:middle;
-                width:32px;height:32px;min-height:0;flex:none;margin:0 6px 0 0;padding:0;border:0;border-radius:50%;
-                background:linear-gradient(135deg,#3d6ef5,#784acf);color:white;cursor:pointer}
-            .rymtk-detail-search svg {width:20px;height:20px;pointer-events:none}
+            .rymtk-ui.rymtk-detail-search {display:inline-flex;vertical-align:middle;flex:none;cursor:pointer;
+                width:var(--logo-size);height:var(--logo-size);min-height:0;margin:0 5px;padding:0;border:0;
+                border-radius:21%;overflow:hidden;background:#e92012;align-self:center}
+            .rymtk-detail-search img {display:block;width:100%;height:100%;margin:0;pointer-events:none}
+            dialog.rymtk-ui.rymtk-music-results.rymtk-inline {position:fixed;inset:0;margin:auto;padding:0;
+                width:min(540px,96vw);height:min(640px,80vh);height:min(640px,80dvh);color:#f5f7fc;text-align:left}
+            .rymtk-inline::backdrop {background:rgba(5,10,18,.48)}
+            .rymtk-inline .rymtk-music-head-link[aria-pressed="true"] {background:var(--music-accent);color:var(--music-accent-ink)}
             .rymtk-panel {position:fixed;z-index:2147483601;width:336px;max-width:calc(100vw - 16px);
                 max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow:auto;
                 overscroll-behavior:contain;padding:10px;border:1px solid #3d5273;border-radius:14px;background:#131b27;
@@ -3186,7 +3204,7 @@
         return icon;
     }
 
-    function musicResultRow(service, kind, item, accountActions, { trackIndex = 0 } = {}) {
+    function musicResultRow(service, kind, item, accountActions, { trackIndex = 0, inline = false } = {}) {
         const entry = element('li');
         entry.dataset.musicId = item.id;
         const track = element('div', '', 'rymtk-music-track');
@@ -3223,8 +3241,9 @@
             actions.append(linkElement(kind === 'artist' ? '艺人主页' : '网页播放',
                 musicWebLink(service, kind, item), 'rymtk-music-primary-action'));
         }
-        accountActions(actions, kind, item);
+        if (!inline) accountActions(actions, kind, item);
         entry.append(track, actions);
+        if (inline) return entry;
         const details = [];
         if (kind === 'album') {
             details.push(musicDetail('曲目', async (body) => {
@@ -4832,21 +4851,154 @@
         ].filter(([, href]) => href);
     }
 
+    function detailMediaAnchor() {
+        const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
+        const rows = '.media_links_btn_list, .ui_media_link_btn_list, .media_links, #media_links, [class*="media_link_list"]';
+        const apple = [...document.querySelectorAll('a[href*="music.apple.com"], a[href*="itunes.apple.com"], [title*="Apple Music" i], [aria-label*="Apple Music" i], img[alt*="Apple Music" i], [class*="apple_music" i], [class*="applemusic" i], [class*="link_btn_apple" i], [data-service*="apple" i], img[src*="apple" i]')]
+            .find(node => visible(node) && !node.closest('.rymtk-ui, nav, footer, .review, .tracklist')
+                && (node.closest(rows) || node.getBoundingClientRect().width <= 80));
+        if (apple) {
+            let anchor = apple.closest('a, button, [role="button"]') || apple;
+            const row = anchor.closest(rows);
+            while (anchor.parentElement !== row && anchor.parentElement?.matches('span, div, li')
+                && anchor.parentElement.children.length === 1 && anchor.parentElement.getBoundingClientRect().width <= 80) {
+                anchor = anchor.parentElement;
+            }
+            return anchor.parentElement.matches('li') ? anchor.parentElement : anchor;
+        }
+        for (const row of document.querySelectorAll(rows)) {
+            const first = [...row.children].find(node => !node.matches('.rymtk-detail-search, script, style') && visible(node));
+            if (first && !first.matches(rows)) return first;
+        }
+        const platform = [...document.querySelectorAll('a[href*="spotify.com"], a[href*="bandcamp.com"], a[href*="tidal.com"], a[title*="Spotify" i]')]
+            .find(link => visible(link) && link.getBoundingClientRect().width <= 80
+                && !link.closest('.rymtk-ui, nav, footer, .review, .tracklist'));
+        if (!platform) return null;
+        const slot = platform.parentElement.matches('li') ? platform.parentElement : platform;
+        const first = slot.parentElement.firstElementChild;
+        const sibling = first?.matches('.rymtk-detail-search') ? first.nextElementSibling : first;
+        return sibling && visible(sibling) && sibling.getBoundingClientRect().width <= 80 ? sibling : null;
+    }
+
+    function inlineSearchRequest(url, signal) {
+        return new Promise((resolve, reject) => {
+            let frame, request;
+            const timer = setTimeout(() => finish(), 15000);
+            function finish(text) {
+                clearTimeout(timer);
+                window.removeEventListener('message', receive);
+                signal.removeEventListener('abort', cancel);
+                frame?.remove();
+                try { resolve(JSON.parse(text)); } catch (error) { reject(error); }
+            }
+            function cancel() {
+                request?.abort?.();
+                finish();
+            }
+            function receive(event) {
+                if (event.source === frame.contentWindow && event.origin === url.origin && event.data?.type === 'rymtk-inline') {
+                    finish(event.data.text);
+                }
+            }
+            signal.addEventListener('abort', cancel, { once: true });
+            if (typeof GM_xmlhttpRequest === 'function') {
+                url.hash = '';
+                request = GM_xmlhttpRequest({
+                    method: 'GET', url: url.href, anonymous: true, timeout: 14000,
+                    onload: response => finish(response.status === 200 ? response.responseText : ''),
+                    onerror: () => finish(), ontimeout: () => finish(),
+                });
+            } else {
+                frame = element('iframe', '', 'rymtk-ui');
+                frame.hidden = true;
+                frame.referrerPolicy = 'no-referrer';
+                url.hash = 'rymtk-inline';
+                frame.src = url.href;
+                window.addEventListener('message', receive);
+                document.body.append(frame);
+            }
+        });
+    }
+
+    function openDetailSearch(title, artist) {
+        const kind = /^\/(?:song|release\/song)\//.test(location.pathname) ? 'song' : 'album';
+        const dialog = element('dialog', '', 'rymtk-ui rymtk-music-results rymtk-inline');
+        dialog.setAttribute('aria-label', MUSIC_KINDS[kind].label + '搜索');
+        const header = element('div', '', 'rymtk-music-header');
+        const tabs = element('div', '', 'rymtk-music-title');
+        const form = element('form', '', 'rymtk-music-query');
+        const input = element('input');
+        input.type = 'search';
+        input.maxLength = 200;
+        input.setAttribute('aria-label', '搜索关键词');
+        input.value = [title, artist].filter(Boolean).join(' ').slice(0, 200);
+        const submit = element('button', '搜索');
+        submit.type = 'submit';
+        form.append(input, submit);
+        const body = element('div', '', 'rymtk-music-results-body');
+        body.setAttribute('aria-live', 'polite');
+        let pending;
+        async function search(service) {
+            const query = input.value.trim();
+            pending?.abort();
+            const controller = pending = new AbortController();
+            dialog.dataset.service = service;
+            for (const tab of tabs.querySelectorAll('[data-provider]')) {
+                tab.setAttribute('aria-pressed', String(tab.dataset.provider === service));
+            }
+            body.textContent = query ? '正在搜索' + MUSIC_KINDS[kind].label + '…' : '请输入关键词。';
+            if (!query) return;
+            try {
+                const url = new URL(musicSearchUrl(service, query, kind));
+                const payload = await inlineSearchRequest(url, controller.signal);
+                if (controller.signal.aborted) return;
+                const items = musicSearchResults(service, payload, kind);
+                if (!items) throw new Error();
+                const list = element('ul', '', 'rymtk-music-list');
+                for (const item of items) list.append(musicResultRow(service, kind, item, null, { inline: true }));
+                body.replaceChildren(items.length ? list : '没有找到匹配结果，可修改关键词或切换平台。');
+                body.scrollTop = 0;
+            } catch {
+                if (!controller.signal.aborted) body.textContent = '无法读取搜索结果，请检查脚本跨域权限后重试，或切换平台。';
+            }
+        }
+        for (const [service, provider] of Object.entries(MUSIC_PROVIDERS)) {
+            const tab = button(provider.label, () => search(service), 'rymtk-music-head-link');
+            tab.dataset.provider = service;
+            tabs.append(tab);
+        }
+        const close = button('×', () => dialog.close(), 'rymtk-music-head-link');
+        close.setAttribute('aria-label', '关闭');
+        tabs.append(close);
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            search(dialog.dataset.service);
+        });
+        dialog.addEventListener('close', () => {
+            pending?.abort();
+            dialog.remove();
+        });
+        dialog.addEventListener('click', event => {
+            if (event.target === dialog) dialog.close();
+        });
+        header.append(tabs, form);
+        dialog.append(header, body);
+        document.body.append(dialog);
+        dialog.showModal();
+        search('netease');
+    }
+
     function mountDetailSearch() {
         if (!/^\/(?:release|album|song)\//.test(location.pathname)) return;
         const heading = document.querySelector('.page_song_header_main_info h1, h1.page_title, h1.album_title')
             || document.querySelector('.album_title, h1');
         if (!heading) return;
-        let media = [...document.querySelectorAll('.media_links_btn_list, .ui_media_link_btn_list, .media_links, #media_links')]
-            .find(node => node.getClientRects().length && !node.querySelector('.media_links_btn_list, .ui_media_link_btn_list'));
-        if (!media) {
-            const icon = [...document.querySelectorAll('a[href*="spotify.com"], a[href*="music.apple.com"], a[href*="bandcamp.com"], a[href*="tidal.com"]')]
-                .find(link => link.getClientRects().length && link.querySelector('img, svg')
-                    && !link.closest('nav, footer, article, .rymtk-ui, .review, .tracklist'));
-            const row = icon?.parentElement?.matches('li') ? icon.parentElement.parentElement : icon?.parentElement;
-            if (row?.matches('div, span, ul, ol, td, section')) media = row;
-        }
+        const anchor = detailMediaAnchor();
         let entry = document.querySelector('.rymtk-detail-search');
+        if (!anchor) {
+            entry?.remove();
+            return;
+        }
         if (!entry) {
             entry = button('', event => {
                 event.stopPropagation();
@@ -4859,19 +5011,20 @@
                 if (!title) return;
                 const artistNode = document.querySelector('.page_song_header_info_artist a, .song_artist a, .album_artist a, .album_artist_small a, [itemprop="byArtist"] a, table.album_info a.artist, #title_bar a[href*="/artist/"]');
                 const artist = cleanText(artistNode?.querySelector('.ui_name_locale_original') || artistNode) || pageArtistName();
-                const data = { ...releaseKey(location.href, title), title, artist };
-                togglePlayMenu({ key: data.key, data, detail: true }, entry);
-            }, 'rymtk-ui rymtk-play rymtk-detail-search');
-            entry.innerHTML = EYE_ICON;
+                openDetailSearch(title, artist);
+            }, 'rymtk-ui rymtk-detail-search');
+            const logo = element('img');
+            logo.alt = '';
+            logo.src = 'data:image/png;base64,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';
+            entry.append(logo);
             entry.title = '搜索网易云音乐 / QQ 音乐';
             entry.setAttribute('aria-label', entry.title);
-            entry.setAttribute('aria-haspopup', 'menu');
-            entry.setAttribute('aria-expanded', 'false');
+            entry.setAttribute('aria-haspopup', 'dialog');
         }
         entry.__heading = heading;
-        if (media) {
-            if (media.firstElementChild !== entry) media.prepend(entry);
-        } else if (heading.nextElementSibling !== entry) heading.after(entry);
+        const size = Math.round(anchor.getBoundingClientRect().width);
+        entry.style.setProperty('--logo-size', (size >= 24 && size <= 60 ? size : 36) + 'px');
+        if (anchor.previousElementSibling !== entry) anchor.before(entry);
     }
 
     function openPlayMenu(row, anchor) {
@@ -4884,7 +5037,6 @@
         menu.append(element('div', formatItemLabel(data.artist, data.title) || '未命名条目', 'rymtk-menu-label'));
         const platformSearchLabels = new Set([MUSIC_PROVIDERS.netease.label, MUSIC_PROVIDERS.qq.label]);
         for (const [label, href] of playLinks(data)) {
-            if (row.detail && !platformSearchLabels.has(label)) continue;
             const item = linkElement(label, href);
             item.setAttribute('role', 'menuitem');
             if (label === 'Apple Music' && isAndroidDevice()) {
@@ -4907,11 +5059,6 @@
             }
             menu.append(item);
         }
-        if (!row.detail) appendPlayActions(menu, data);
-        showPlayMenu(menu, anchor);
-    }
-
-    function appendPlayActions(menu, data) {
         menu.append(element('hr'));
         if (data.url) {
             const rym = linkElement('打开 RYM 条目', data.url);
@@ -4937,9 +5084,6 @@
         });
         lyricoSearch.setAttribute('role', 'menuitem');
         menu.append(copy, lyricoSearch);
-    }
-
-    function showPlayMenu(menu, anchor) {
         const backdrop = element('div', '', 'rymtk-menu-backdrop');
         backdrop.setAttribute('aria-hidden', 'true');
         backdrop.addEventListener('click', (event) => {
