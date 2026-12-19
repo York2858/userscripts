@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.106
+// @version      1.2.7.108
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -6854,16 +6854,21 @@
         return results;
     }
 
-    async function getAuthorTodayUpdateInfo(author, refresh = false) {
-        const cacheKey = "bgshAuthorTodayThreadInfoCacheV4";
+    const FOLLOW_POSTS_PROGRESS_KEY = "bgshFollowPostsProgressV1";
+
+    function getFollowedAuthorCursor(author, saved = getJSONValue(FOLLOW_POSTS_PROGRESS_KEY, {}), openedAt = Date.now()) {
         const key = "author:" + author.toLocaleLowerCase();
-        const today = getLocalDateKey();
-        const cached = getJSONValue(cacheKey, {})[key];
-        if (!refresh && cached?.date === today && Date.now() - cached.time < 15 * 60 * 1000 &&
-            Array.isArray(cached.posts) && cached.posts.length === cached.count &&
-            cached.posts.every(post => typeof post.hasTime === "boolean")) {
-            return cached;
-        }
+        const previous = saved?.[key];
+        const since = previous?.time > 0 && previous.time <= openedAt
+            ? previous.time : new Date(openedAt).setHours(0, 0, 0, 0);
+        return {
+            key, day: new Date(since).setHours(0, 0, 0, 0),
+            minute: Math.floor(since / 60000) * 60000,
+            seen: new Set(previous?.tids || [])
+        };
+    }
+
+    async function getAuthorUpdateInfo(author, cursor = getFollowedAuthorCursor(author)) {
         // 手机版个人主题列表不返回发帖日期，读取网页版获取发布时间。
         let url = new URL(getAuthorThreadsURL(author));
         url.searchParams.set("mobile", "no");
@@ -6877,14 +6882,16 @@
                     throw new Error(doc.querySelector("#messagetext")?.textContent.trim() || "原站未返回作者主题列表");
                 }
                 const page = extractAuthorThreadDates(doc, new Date());
-                let hasToday = false;
+                let reachedWindow = false;
                 for (const [tid, item] of page) {
-                    if (getLocalDateKey(new Date(item.time)) !== today) continue;
+                    // 日期或分钟相同的帖子按 ID 去重，已看过的页面也要继续翻页。
+                    if (item.time < (item.hasTime ? cursor.minute : cursor.day)) continue;
+                    reachedWindow = true;
+                    if (cursor.seen.has(tid)) continue;
                     itemsByTid.set(tid, item);
-                    hasToday = true;
                 }
                 const next = doc.querySelector(".pg a.nxt[href]")?.getAttribute("href");
-                if (!next || !hasToday) break;
+                if (!next || !reachedWindow) break;
                 const target = new URL(next, url);
                 const pageNumber = Number(target.searchParams.get("page"));
                 if (target.origin !== url.origin || target.pathname !== url.pathname ||
@@ -6907,11 +6914,6 @@
             posts
         };
         if (incomplete) return { ...info, incomplete };
-        // 并发统计时重新读取最新缓存，避免不同作者的结果互相覆盖。
-        let cache = getJSONValue(cacheKey, {});
-        if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-        cache[key] = { date: today, time: Date.now(), ...info };
-        setJSONValue(cacheKey, cache);
         return info;
     }
 
@@ -6924,7 +6926,6 @@
             ? String(info.latestTitles[0])
             : "";
         return [
-            getLocalDateKey(),
             Number(info.count || 0),
             latestTids.length ? latestTids.join(",") : latestTitle
         ].join("|");
@@ -6951,6 +6952,12 @@
     }
 
     function clearFollowedAuthorSeenUpdate(author) {
+        const progress = getJSONValue(FOLLOW_POSTS_PROGRESS_KEY, {});
+        const progressKey = "author:" + author.toLocaleLowerCase();
+        if (progress?.[progressKey]) {
+            delete progress[progressKey];
+            setJSONValue(FOLLOW_POSTS_PROGRESS_KEY, progress);
+        }
         var seen = getFollowedAuthorSeenUpdates();
         var key = String(author || "").toLocaleLowerCase();
         if (!Object.prototype.hasOwnProperty.call(seen, key)) return;
@@ -6970,21 +6977,21 @@
         badge.dataset.unread = unread ? "1" : "0";
         var titlePreview = info && info.latestTitles && info.latestTitles.length
             ? "\n最新主题：\n" + info.latestTitles.map(function(title, index) { return (index + 1) + ". " + title; }).join("\n")
-            : "\n今日暂无新主题";
-        badge.title = author + " 今天新发 " + count + " 个主题" +
+            : "\n暂无新主题";
+        badge.title = author + " 自上次进入详细帖子以来新发 " + count + " 个主题" +
             (unread ? "（有未读更新，点击作者查看后标记已读）" : "") + titlePreview;
     }
 
-    async function loadFollowedAuthorTodayUpdates(authors, onUpdated, refresh = false) {
+    async function loadFollowedAuthorUpdates(authors, onUpdated, cursors = null) {
         const queue = authors.slice();
         async function worker() {
             while (queue.length) {
                 const author = queue.shift();
                 let info = null;
                 try {
-                    info = await getAuthorTodayUpdateInfo(author, refresh);
+                    info = await getAuthorUpdateInfo(author, cursors?.get(author));
                 } catch (error) {
-                    debugLog("统计作者今日更新失败:", author, error);
+                    debugLog("统计作者更新失败:", author, error);
                 }
                 onUpdated(author, info);
             }
@@ -7018,7 +7025,7 @@
 
         var body = createElement("div", { className: "bgsh-dialog-body" });
         const postsEntry = createElement("a", { className: "bgsh-follow-posts-entry", text: "📄 详细帖子", attrs: { href: getFollowedAuthorPostsURL() } });
-        postsEntry.append(createElement("span", { text: "查看今日更新 ›" }));
+        postsEntry.append(createElement("span", { text: "查看上次进入以来的新帖 ›" }));
         body.append(postsEntry);
         var actions = createElement("div");
         Object.assign(actions.style, { display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "10px" });
@@ -7283,7 +7290,7 @@
             Object.assign(link.style, { display: "flex", alignItems: "center", justifyContent: "space-between", flex: "1 1 auto", minWidth: "0", gap: "6px", padding: "5px 6px", color: "var(--bgsh-accent-text, #8a5419)", textDecoration: "none", overflow: "hidden" });
             var name = createElement("span", { text: "👤 " + author });
             Object.assign(name.style, { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis" });
-            var badge = createElement("span", { text: "…", title: "正在统计今日更新" });
+            var badge = createElement("span", { text: "…", title: "正在统计上次进入详细帖子以来的新帖" });
             Object.assign(badge.style, { display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: "0", minWidth: "18px", height: "18px", padding: "0 4px", borderRadius: "9px", background: "#9b8b7a", color: "#fff", fontSize: "11px", fontWeight: "700", boxSizing: "border-box", opacity: ".58" });
             var removeButton = createElement("button", { text: "×", title: "取消关注 " + author, attrs: { type: "button", "aria-label": "取消关注 " + author } });
             Object.assign(removeButton.style, { display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "0 0 auto", width: "20px", height: "20px", padding: "0", border: "0", borderRadius: "6px", background: "transparent", color: "#b35a45", cursor: "pointer", fontSize: "17px", lineHeight: "1" });
@@ -7309,7 +7316,7 @@
                     renderFollowedAuthorBadge(badge, author, info, false);
                     item.dataset.updateUnread = "0";
                 } else {
-                    getAuthorTodayUpdateInfo(author).then(function(latestInfo) {
+                    getAuthorUpdateInfo(author).then(function(latestInfo) {
                         markFollowedAuthorUpdateSeen(author, latestInfo);
                     }).catch(function(error) {
                         debugLog("记录作者更新已读状态失败:", author, error);
@@ -7361,7 +7368,7 @@
 
         refreshAuthorGroupOptions();
         sortAuthorElements();
-        loadFollowedAuthorTodayUpdates(authors, function(author, info) {
+        loadFollowedAuthorUpdates(authors, function(author, info) {
             const badge = badgeMap.get(author);
             if (!badge?.isConnected) return;
             if (!info || info.incomplete) {
@@ -14513,7 +14520,24 @@ const showingFollowedAuthorPosts = (() => {
         const mobile = isMobileForumLayout() ? '2' : new URLSearchParams(location.search).get('mobile');
         const forum = new URL('/forum.php', location.href);
         if (mobile) forum.searchParams.set('mobile', mobile);
-        const title = '关注作者的今日更新';
+        const title = '关注作者 · 上次进入以来的新帖';
+        const openedAt = Date.now();
+        // 刷新同一页面时沿用本次进入前的起点。
+        const saved = history.state?.bgshFollowStart || getJSONValue(FOLLOW_POSTS_PROGRESS_KEY, {});
+        if (!history.state?.bgshFollowStart) {
+            history.replaceState({ ...history.state, bgshFollowStart: saved }, '');
+        }
+        const cursors = new Map();
+        function saveProgress(author, posts, time) {
+            const cursor = cursors.get(author);
+            const progress = getJSONValue(FOLLOW_POSTS_PROGRESS_KEY, {}) || {};
+            if (progress[cursor.key]?.time > time) return;
+            const day = new Date(time).setHours(0, 0, 0, 0);
+            const tids = new Set(cursor.day === day ? cursor.seen : []);
+            for (const post of posts) if (post.time >= day) tids.add(post.tid);
+            progress[cursor.key] = { time, tids: [...tids] };
+            setJSONValue(FOLLOW_POSTS_PROGRESS_KEY, progress);
+        }
         let hideNoImage = Boolean(GM_getValue(FOLLOW_POSTS_HIDE_NO_IMAGE_KEY, false));
         let selectedAuthor = '';
         let loading = false;
@@ -14612,16 +14636,16 @@ const showingFollowedAuthorPosts = (() => {
             if (loading) {
                 const parts = [`已读取 ${completedAuthors - failedAuthors}/${totalAuthors} 位作者 · ${records.size} 帖`];
                 if (hideNoImage && hiddenNoImage) parts.push(`已隐藏 ${hiddenNoImage} 个无图帖`);
-                status.textContent = completedAuthors ? parts.join(' · ') : `正在读取 ${totalAuthors} 位作者的今日更新…`;
+                status.textContent = completedAuthors ? parts.join(' · ') : `正在读取 ${totalAuthors} 位作者的新帖…`;
             } else if (!totalAuthors) {
                 status.textContent = '暂无关注作者';
             } else if (!records.size) {
-                status.textContent = (failedAuthors === totalAuthors ? '暂时无法读取今日更新'
-                    : failedAuthors ? '已读取的作者今日暂无新帖' : '关注作者今日暂无新帖') +
+                status.textContent = (failedAuthors === totalAuthors ? '暂时无法读取新帖'
+                    : failedAuthors ? '已读取的作者暂无新帖' : '关注作者暂无新帖') +
                     (failedAuthors ? ` · ${failedAuthors} 位作者未完整加载，可刷新重试` : '');
             } else {
                 const filtered = Boolean(selectedAuthor) || (hideNoImage && hiddenNoImage > 0);
-                const parts = [filtered ? `显示 ${visible} / ${records.size} 帖` : `今日更新 ${records.size} 帖`];
+                const parts = [filtered ? `显示 ${visible} / ${records.size} 帖` : `新增 ${records.size} 帖`];
                 if (selectedAuthor) parts.push(`作者：${selectedAuthor}`);
                 if (hideNoImage && hiddenNoImage) parts.push(`已隐藏 ${hiddenNoImage} 个无图帖`);
                 if (hideNoImage && pendingImageCheck) parts.push(`检测图片中（剩余 ${pendingImageCheck}）`);
@@ -14639,13 +14663,13 @@ const showingFollowedAuthorPosts = (() => {
                 emptyText.textContent = '还没有关注任何作者，可在论坛帖子页点击关注后再来查看。';
             } else if (!records.size) {
                 emptyText.textContent = failedAuthors === totalAuthors
-                    ? '暂时无法读取关注作者的今日更新，请检查网络或稍后重试。'
-                    : '关注的作者今天还没有发布新帖。';
+                    ? '暂时无法读取关注作者的新帖，请检查网络或稍后重试。'
+                    : '关注的作者在此期间没有发布新帖。';
                 emptyActions.append(button('重新检查', () => load(true), { class: 'bgsh-fp-btn is-primary' }));
             } else if (hideNoImage && hiddenNoImage > 0) {
                 emptyText.textContent = selectedAuthor
-                    ? `「${selectedAuthor}」今日更新的帖子均无图片。`
-                    : '今日更新的帖子均无图片，已按筛选条件隐藏。';
+                    ? `「${selectedAuthor}」此期间发布的帖子均无图片。`
+                    : '此期间发布的帖子均无图片，已按筛选条件隐藏。';
                 emptyActions.append(button('显示无图片帖子', () => setHideNoImage(false), { class: 'bgsh-fp-btn is-primary' }));
                 if (selectedAuthor) {
                     emptyActions.append(button('查看全部作者', () => setSelectedAuthor(''), { class: 'bgsh-fp-btn' }));
@@ -14796,7 +14820,9 @@ const showingFollowedAuthorPosts = (() => {
             if (loading) return;
             loadGeneration++;
             const currentGen = loadGeneration;
+            const time = force ? Date.now() : openedAt;
             const authors = getFollowedAuthors();
+            for (const author of authors) cursors.set(author, getFollowedAuthorCursor(author, saved, openedAt));
             for (const record of records.values()) unmountRecord(record);
             records.clear();
             totalAuthors = authors.length;
@@ -14813,13 +14839,14 @@ const showingFollowedAuthorPosts = (() => {
             refresh.textContent = '刷新中…';
             applyFollowedFilters();
             try {
-                await loadFollowedAuthorTodayUpdates(authors, (author, info) => {
+                await loadFollowedAuthorUpdates(authors, (author, info) => {
                     if (currentGen !== loadGeneration) return;
                     completedAuthors++;
                     if (info?.posts.length) addPosts(author, info.posts);
                     if (!info || info.incomplete) failedAuthors++;
+                    else saveProgress(author, info.posts, time);
                     applyFollowedFilters();
-                }, force);
+                }, cursors);
             } finally {
                 if (currentGen === loadGeneration) {
                     loading = false;
