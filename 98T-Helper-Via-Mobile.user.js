@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         98T-Helper
 // @namespace    https://www.sehuatang.net
-// @version      1.2.7.108
+// @version      1.2.7.109
 // @updateURL    https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @downloadURL  https://york2858.github.io/userscripts/98T-Helper-Via-Mobile.user.js
 // @description  98堂增强脚本
@@ -671,6 +671,16 @@
                 flex: 1;
             }
             .bgsh-dialog-body::-webkit-scrollbar { width: 5px; }
+            html.bgsh-follow-authors-open,
+            html.bgsh-follow-authors-open > body {
+                overflow: hidden !important;
+                overscroll-behavior: none !important;
+            }
+            #bgshFollowAuthorsDialog .bgsh-dialog-body {
+                min-height: 0;
+                overscroll-behavior-y: contain;
+                -webkit-overflow-scrolling: touch;
+            }
             .bgsh-follow-posts-entry {
                 display: flex;
                 justify-content: space-between;
@@ -7056,7 +7066,8 @@
         body.appendChild(groupCreator);
 
         var groupContainer = createElement("div");
-        Object.assign(groupContainer.style, { display: "flex", flexDirection: "column", gap: "10px", maxHeight: "460px", overflowY: "auto", paddingRight: "2px" });
+        // 由弹窗正文统一滚动，避免分组被压缩或嵌套滚动穿透。
+        Object.assign(groupContainer.style, { display: "flex", flexDirection: "column", gap: "10px", paddingRight: "2px" });
         var groupListMap = new Map();
         var groupCountMap = new Map();
         var groupEmptyMap = new Map();
@@ -7388,13 +7399,18 @@
         });
 
         var cleanupEscape = function() {};
-        var close = function() { cleanupEscape(); overlay.remove(); };
+        var close = function() {
+            cleanupEscape();
+            overlay.remove();
+            document.documentElement.classList.remove("bgsh-follow-authors-open");
+        };
         overlay.bgshCloseDialog = close;
         closeButton.addEventListener("click", close);
         bindBackdropClose(overlay, close);
         cleanupEscape = bindOverlayEscape(overlay, close);
         dialog.append(header, body);
         overlay.appendChild(dialog);
+        document.documentElement.classList.add("bgsh-follow-authors-open");
         document.body.appendChild(overlay);
     }
 
